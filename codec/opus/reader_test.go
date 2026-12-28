@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ggstaxx/ggau"
 	"github.com/ggstaxx/ggau/codec/opus"
@@ -134,23 +135,8 @@ func TestReader(t *testing.T) {
 
 // A long file is searched, not read through.
 func TestSeekReadsLittle(t *testing.T) {
-	data := load(t, "stereo.opus")
-	pages := split(data)
-	// The audio over and over, with granules that go on.
-	audio := pages[2:]
 	const loops, step = 1000, 60000
-	long := slices.Concat(pages[:2]...)
-	seq := uint32(2)
-	for i := range uint64(loops) {
-		for _, p := range audio {
-			p = slices.Clone(p)
-			p[5] &^= 4
-			binary.LittleEndian.PutUint64(p[6:], binary.LittleEndian.Uint64(p[6:])+i*step)
-			binary.LittleEndian.PutUint32(p[18:], seq)
-			seq++
-			long = append(long, sum(p)...)
-		}
-	}
+	long := looped(t, loops)
 	c := &counter{ReadSeeker: bytes.NewReader(long)}
 	r := open(t, c)
 	frames, _ := r.Frames()
@@ -268,13 +254,6 @@ func TestForms(t *testing.T) {
 	if got := readAll(t, r, 512); int64(len(got)/2) != n {
 		t.Errorf("without its start: read %d frames of %d", len(got)/2, n)
 	}
-
-	// Without a page in the middle it still ends.
-	damaged := slices.Clone(data)
-	damaged[bytes.Index(data, pages[5])+100] ^= 1
-	if got := readAll(t, open(t, bytes.NewReader(damaged)), 512); len(got) >= len(full) || len(got) < len(full)*3/4 {
-		t.Errorf("with a damaged page: %d frames of %d", len(got)/2, len(full)/2)
-	}
 }
 
 func near(a, b []float32) bool {
@@ -286,6 +265,17 @@ func header(t *testing.T, at int, v byte) []byte {
 	pages := split(load(t, "surround.opus"))
 	pages[0][28+at] = v
 	sum(pages[0])
+	return slices.Concat(pages...)
+}
+
+// cutHeader is the file with six channels, where the header's packet ends
+// within the mapping, though its page goes on.
+func cutHeader(t *testing.T) []byte {
+	pages := split(load(t, "surround.opus"))
+	p := pages[0]
+	body := p[28:]
+	p = slices.Concat(p[:26], []byte{2, 23, byte(len(body) - 23)}, body)
+	pages[0] = sum(p)
 	return slices.Concat(pages...)
 }
 
@@ -301,21 +291,24 @@ func TestSurround(t *testing.T) {
 		t.Fatalf("%d frames, read %d", n, len(full)/2)
 	}
 	hz := []float64{440, 1000, 660, 1500, 2000, 60}
+	// has is how much there is of a tone in an output.
+	has := func(x []float32, out int, f float64) float64 {
+		var re, im float64
+		const from, n = 4800, 14400 // whole periods of all
+		for i := from; i < from+n; i++ {
+			sin, cos := math.Sincos(2 * math.Pi * f * float64(i) / 48000)
+			re += float64(x[2*i+out]) * sin * 2 / n
+			im += float64(x[2*i+out]) * cos * 2 / n
+		}
+		return math.Hypot(re, im)
+	}
 	gain := [2][]float64{ // RFC 7845, figure 7
 		{0.529067, 0.374107, 0, 0.458186, 0.264534, 0.374107},
 		{0, 0.374107, 0.529067, 0.264534, 0.458186, 0.374107},
 	}
 	for out, gain := range gain {
 		for c, f := range hz {
-			// How much of the tone there is, over whole periods of all.
-			var re, im float64
-			const from, n = 4800, 14400
-			for i := from; i < from+n; i++ {
-				sin, cos := math.Sincos(2 * math.Pi * f * float64(i) / 48000)
-				re += float64(full[2*i+out]) * sin * 2 / n
-				im += float64(full[2*i+out]) * cos * 2 / n
-			}
-			if got, want := math.Hypot(re, im), 0.25*gain[c]; math.Abs(got-want) > 0.004 {
+			if got, want := has(full, out, f), 0.25*gain[c]; math.Abs(got-want) > 0.004 {
 				t.Errorf("output %d has %.4f of channel %d, want %.4f", out, got, c, want)
 			}
 		}
@@ -324,6 +317,9 @@ func TestSurround(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := readAll(t, r, 512)
+	if len(got) != 2*4000 {
+		t.Fatalf("%d frames after a seek, want 4000", len(got)/2)
+	}
 	for i, v := range got {
 		if math.Abs(float64(v-full[40000+i])) > 1e-4 {
 			t.Fatalf("differs %d frames after a seek", i/2)
@@ -331,10 +327,257 @@ func TestSurround(t *testing.T) {
 	}
 	// With the left front muted only its tone is gone.
 	muted := readAll(t, open(t, bytes.NewReader(header(t, 21, 255))), 512)
-	for i := 1; i < len(full); i += 2 {
-		if muted[i] != full[i] {
-			t.Fatal("muting a left channel changes the right")
+	for out := range 2 {
+		for c, f := range hz {
+			want := has(full, out, f)
+			if c == 0 {
+				want = 0
+			}
+			if got := has(muted, out, f); math.Abs(got-want) > 0.001 {
+				t.Errorf("muted, output %d has %.4f of channel %d, want %.4f", out, got, c, want)
+			}
 		}
+	}
+}
+
+// Where pages are lost there is silence of their length, so that all else
+// stays in its place, whether it is read through or sought.
+func TestLostPages(t *testing.T) {
+	data := load(t, "stereo.opus")
+	full := readAll(t, open(t, bytes.NewReader(data)), 512)
+	pages := split(data)
+	skip := int(binary.LittleEndian.Uint16(pages[0][28+10:]))
+	end := func(i int) int { return int(binary.LittleEndian.Uint64(pages[i][6:])) - skip }
+	for name, lost := range map[string][]int{
+		"one": {5}, "two": {5, 6}, "two apart": {4, 8}, "one before the last": {len(pages) - 2},
+	} {
+		damaged := slices.Clone(pages)
+		for _, i := range lost {
+			damaged[i] = slices.Clone(pages[i])
+			damaged[i][100] ^= 1
+		}
+		data := slices.Concat(damaged...)
+		r := open(t, bytes.NewReader(data))
+		got := readAll(t, r, 512)
+		if n, _ := r.Frames(); len(got) != len(full) || n != int64(len(full)/2) {
+			t.Fatalf("%s: read %d frames of %d, want %d", name, len(got)/2, n, len(full)/2)
+		}
+		if !slices.Equal(got, readAll(t, open(t, stream(data)), 77)) {
+			t.Errorf("%s: differs as a stream", name)
+		}
+		// The packet that goes on into a lost page, or out of one, is lost too.
+		const packet, settle = 960, 4800
+		for _, i := range lost {
+			if v := got[2*(end(i-1)+packet) : 2*(end(i)-packet)]; slices.ContainsFunc(v, func(v float32) bool { return v != 0 }) {
+				t.Errorf("%s: no silence for page %d", name, i)
+			}
+			from, to := end(i)+packet+settle, len(full)/2
+			for _, j := range lost {
+				if j > i {
+					to = min(to, end(j-1)-packet)
+				}
+			}
+			for k := 2 * from; k < 2*to; k++ {
+				if math.Abs(float64(got[k]-full[k])) > 0.05 { // the decoder settles for longer
+					t.Fatalf("%s: differs at frame %d after page %d, which ends at %d: %v, want %v", name, k/2, i, end(i), got[k], full[k])
+				}
+			}
+		}
+		for _, to := range []int{0, end(lost[0]-1) + 2000, min(end(lost[0])+10000, 57040), 57040} {
+			if err := r.SeekFrame(context.Background(), int64(to)); err != nil {
+				t.Fatal(err)
+			}
+			after := readAll(t, r, 333)
+			if len(after) != len(full)-2*to {
+				t.Fatalf("%s: %d frames after a seek to %d, want %d", name, len(after)/2, to, len(full)/2-to)
+			}
+			for k := range after {
+				if math.Abs(float64(after[k]-got[2*to+k])) > 0.01 {
+					t.Fatalf("%s: differs %d frames after a seek to %d", name, k/2, to)
+				}
+			}
+		}
+	}
+}
+
+// No audio is lost with the tags.
+func TestLostTags(t *testing.T) {
+	data := load(t, "stereo.opus")
+	full := readAll(t, open(t, bytes.NewReader(data)), 512)
+	pages := split(slices.Clone(data))
+	pages[1][40] ^= 1
+	for _, data := range [][]byte{slices.Concat(pages...), slices.Concat(pages[0], slices.Concat(pages[2:]...))} {
+		r := open(t, bytes.NewReader(data))
+		if got := readAll(t, r, 512); !slices.Equal(got, full) {
+			t.Errorf("read %d frames, want %d", len(got)/2, len(full)/2)
+		}
+		if err := r.SeekFrame(context.Background(), 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := readAll(t, r, 512); !slices.Equal(got, full) {
+			t.Errorf("read %d frames after a seek, want %d", len(got)/2, len(full)/2)
+		}
+		if got := readAll(t, open(t, stream(data)), 512); !slices.Equal(got, full) {
+			t.Errorf("read %d frames as a stream, want %d", len(got)/2, len(full)/2)
+		}
+	}
+}
+
+// looped is a file that goes through the audio of stereo.opus so many times.
+func looped(t *testing.T, loops int) []byte {
+	const step = 60000
+	pages := split(load(t, "stereo.opus"))
+	long := slices.Concat(pages[:2]...)
+	seq := uint32(2)
+	for i := range uint64(loops) {
+		for _, p := range pages[2:] {
+			p = slices.Clone(p)
+			if i < uint64(loops)-1 {
+				p[5] &^= 4
+			}
+			binary.LittleEndian.PutUint64(p[6:], binary.LittleEndian.Uint64(p[6:])+i*step)
+			binary.LittleEndian.PutUint32(p[18:], seq)
+			seq++
+			long = append(long, sum(p)...)
+		}
+	}
+	return long
+}
+
+// Of joined files the first is read, also if they share a serial number.
+func TestJoinedFiles(t *testing.T) {
+	short, long, longer := load(t, "stereo.opus"), looped(t, 60), looped(t, 100)
+	for name, files := range map[string][2][]byte{
+		"short, short": {short, short},
+		"short, long":  {short, long},
+		"long, short":  {long, short},
+		"long, longer": {long, longer},
+		"longer, long": {longer, long},
+		"long, long":   {long, long},
+	} {
+		want, _ := open(t, bytes.NewReader(files[0])).Frames()
+		r := open(t, bytes.NewReader(slices.Concat(files[0], files[1])))
+		if got, _ := r.Frames(); got != want {
+			t.Errorf("%s: %d frames, want %d", name, got, want)
+		}
+		if err := r.SeekFrame(context.Background(), want-1000); err != nil {
+			t.Fatal(err)
+		}
+		if got := readAll(t, r, 512); len(got) != 2000 {
+			t.Errorf("%s: %d frames after a seek, want 1000", name, len(got)/2)
+		}
+	}
+}
+
+// endless is data that goes on with junk, and cancels after some reads of it.
+type endless struct {
+	data   io.Reader
+	junk   []byte
+	reads  int
+	cancel func()
+}
+
+func (e *endless) Read(p []byte) (int, error) {
+	if n, err := e.data.Read(p); n > 0 || err != io.EOF {
+		return n, nil
+	}
+	if e.reads++; e.reads == 10 {
+		e.cancel()
+	}
+	if e.reads > 1000 {
+		return 0, io.EOF
+	}
+	return copy(p, e.junk), nil
+}
+
+func TestCancelInJunk(t *testing.T) {
+	data := load(t, "stereo.opus")
+	pages := split(data)
+	for name, junk := range map[string][]byte{"zeros": make([]byte, 4096), "other stream": pages[0]} {
+		if name == "other stream" {
+			junk = slices.Clone(junk)
+			junk[5] = 0
+			binary.LittleEndian.PutUint32(junk[14:], 777)
+			sum(junk)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		e := &endless{data: bytes.NewReader(slices.Concat(pages[:len(pages)-1]...)), junk: junk, cancel: cancel}
+		r := open(t, e)
+		buf := make([]float32, 8192)
+		var err error
+		for err == nil {
+			_, err = r.ReadFrames(ctx, buf)
+		}
+		if !errors.Is(err, context.Canceled) || e.reads > 40 {
+			t.Errorf("%s: %v after %d reads", name, err, e.reads)
+		}
+		// It goes on where it was.
+		for err = nil; err == nil; {
+			_, err = r.ReadFrames(context.Background(), buf)
+		}
+		if err != io.EOF {
+			t.Errorf("%s: %v after the cancel", name, err)
+		}
+	}
+}
+
+// flaky fails to seek while broken.
+type flaky struct {
+	*bytes.Reader
+	broken bool
+}
+
+func (f *flaky) Seek(offset int64, whence int) (int64, error) {
+	if f.broken {
+		return 0, errors.New("broken")
+	}
+	return f.Reader.Seek(offset, whence)
+}
+
+func TestFailedSeekFromTheEnd(t *testing.T) {
+	f := &flaky{Reader: bytes.NewReader(load(t, "stereo.opus"))}
+	r := open(t, f)
+	readAll(t, r, 512)
+	f.broken = true
+	if err := r.SeekFrame(context.Background(), 1000); err == nil {
+		t.Fatal("the seek succeeded")
+	}
+	if _, err := r.ReadFrames(context.Background(), make([]float32, 16)); err == nil || err == io.EOF {
+		t.Errorf("ReadFrames after a failed seek: %v", err)
+	}
+	f.broken = false
+	if err := r.SeekFrame(context.Background(), 1000); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(readAll(t, r, 512)) / 2; got != fixtures[0].frames-1000 {
+		t.Errorf("%d frames after another seek", got)
+	}
+}
+
+func TestCraftedFiles(t *testing.T) {
+	pages := split(load(t, "stereo.opus"))
+	at := func(granule uint64) []byte {
+		p := slices.Clone(pages[2])
+		binary.LittleEndian.PutUint64(p[6:], granule)
+		return slices.Concat(pages[0], pages[1], sum(p), slices.Concat(pages[3:]...))
+	}
+	for name, data := range map[string][]byte{
+		"a granule near the limit": at(math.MaxInt64 - 5),
+		"false pages":              slices.Concat(pages[0], bytes.Repeat([]byte("OggS\x00\xff\xff\xff\xff\xff\xff\xff\xff"), 200_000)),
+	} {
+		for _, src := range []io.Reader{bytes.NewReader(data), stream(data)} {
+			start := time.Now()
+			if _, err := opus.NewReader(src); !errors.Is(err, opus.ErrInvalid) {
+				t.Errorf("%s: %v", name, err)
+			}
+			if d := time.Since(start); d > time.Second {
+				t.Errorf("%s: took %v", name, d)
+			}
+		}
+	}
+	r := open(t, bytes.NewReader(at(1<<63+5))) // negative
+	if n, _ := r.Frames(); n != int64(fixtures[0].frames) {
+		t.Errorf("%d frames with a negative granule", n)
 	}
 }
 
@@ -344,15 +587,18 @@ func TestErrors(t *testing.T) {
 		r    io.Reader
 		want error
 	}{
-		"nil":            {nil, opus.ErrInvalid},
-		"empty":          {bytes.NewReader(nil), opus.ErrInvalid},
-		"no Ogg":         {bytes.NewReader([]byte("not an ogg file")), opus.ErrInvalid},
-		"half a page":    {bytes.NewReader(data[:20]), opus.ErrInvalid},
-		"only a head":    {bytes.NewReader(split(data)[0]), opus.ErrInvalid},
-		"no such stream": {bytes.NewReader(header(t, 21, 9)), opus.ErrInvalid},
-		"no streams":     {bytes.NewReader(header(t, 19, 0)), opus.ErrInvalid},
-		"more coupled":   {bytes.NewReader(header(t, 20, 5)), opus.ErrInvalid},
-		"ambisonics":     {bytes.NewReader(header(t, 18, 2)), opus.ErrUnsupported},
+		"nil":               {nil, opus.ErrInvalid},
+		"empty":             {bytes.NewReader(nil), opus.ErrInvalid},
+		"no Ogg":            {bytes.NewReader([]byte("not an ogg file")), opus.ErrInvalid},
+		"half a page":       {bytes.NewReader(data[:20]), opus.ErrInvalid},
+		"only a head":       {bytes.NewReader(split(data)[0]), opus.ErrInvalid},
+		"no such stream":    {bytes.NewReader(header(t, 21, 9)), opus.ErrInvalid},
+		"no streams":        {bytes.NewReader(header(t, 19, 0)), opus.ErrInvalid},
+		"more coupled":      {bytes.NewReader(header(t, 20, 5)), opus.ErrInvalid},
+		"too many channels": {bytes.NewReader(header(t, 19, 255)), opus.ErrInvalid},
+		"too many streams":  {bytes.NewReader(header(t, 19, 9)), opus.ErrUnsupported},
+		"half a mapping":    {bytes.NewReader(cutHeader(t)), opus.ErrInvalid},
+		"ambisonics":        {bytes.NewReader(header(t, 18, 2)), opus.ErrUnsupported},
 	} {
 		if _, err := opus.NewReader(tc.r); !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v, want %v", name, err, tc.want)
@@ -412,7 +658,7 @@ func TestHomunOpusTamper(t *testing.T) {
 			ch := r.Format().Channels
 			buf := make([]float32, 4096*ch)
 			read := func() {
-				for range 200 { // over 10 times the file
+				for range 50_000 { // up to 10 minutes of silence for each change
 					n, err := r.ReadFrames(context.Background(), buf)
 					for _, v := range buf[:n*ch] {
 						t.Always("finite", v-v == 0)
