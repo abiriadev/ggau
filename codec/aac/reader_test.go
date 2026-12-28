@@ -81,9 +81,9 @@ func TestReader(t *testing.T) {
 		delay  int       // before them
 		seek   float64   // how far off it may be after a seek
 	}{
-		{"stereo.m4a", load(t, "stereo.m4a"), ggau.Format{SampleRate: 44100, Channels: 2}, 55296, []float64{440, 660}, 1024, 0},
+		{"stereo.m4a", load(t, "stereo.m4a"), ggau.Format{SampleRate: 44100, Channels: 2}, 54243, []float64{440, 660}, 0, 0},
 		{"stereo.aac", load(t, "stereo.aac"), ggau.Format{SampleRate: 44100, Channels: 2}, 55296, []float64{440, 660}, 1024, 0},
-		{"mono.m4a", load(t, "mono.m4a"), ggau.Format{SampleRate: 48000, Channels: 1}, 54272, []float64{220}, 1024, 0},
+		{"mono.m4a", load(t, "mono.m4a"), ggau.Format{SampleRate: 48000, Channels: 1}, 52800, []float64{220}, 0, 0},
 		{"he.aac", repeat(load(t, "he.aac"), 12), ggau.Format{SampleRate: 44100, Channels: 2}, 12 * 18432, nil, 0, 0.03},
 		{"hev2.aac", repeat(load(t, "hev2.aac"), 12), ggau.Format{SampleRate: 44100, Channels: 2}, 12 * 20480, nil, 0, 0.03},
 	} {
@@ -157,6 +157,63 @@ func change(t testing.TB, data []byte, name string, after int, b ...byte) []byte
 }
 
 func u32(v uint32) []byte { return binary.BigEndian.AppendUint32(nil, v) }
+
+// box makes a box of an MP4 file.
+func box(kind string, parts ...[]byte) []byte {
+	body := slices.Concat(parts...)
+	return slices.Concat(u32(uint32(8+len(body))), []byte(kind), body)
+}
+
+// withTag puts an iTunSMPB tag into a file whose index is at its end.
+func withTag(t testing.TB, data []byte, text string) []byte {
+	t.Helper()
+	data = change(t, data, "udta", 0, []byte("free")...)
+	data = change(t, data, "udta", -4, []byte("free")...)
+	at := bytes.Index(data, []byte("moov")) - 4
+	size := binary.BigEndian.Uint32(data[at:])
+	if at+int(size) != len(data) {
+		t.Fatal("the index is not at the end")
+	}
+	tag := box("udta", box("meta", u32(0), box("ilst", box("----",
+		box("mean", u32(0), []byte("com.apple.iTunes")), box("name", u32(0), []byte("iTunSMPB")), box("data", u32(1), u32(0), []byte(text))))))
+	data = append(data, tag...)
+	binary.BigEndian.PutUint32(data[at:], size+uint32(len(tag)))
+	return data
+}
+
+func TestTrim(t *testing.T) {
+	data := load(t, "stereo.m4a")
+	full := readAll(t, open(t, bytes.NewReader(data)), 4096)
+	// Without the edit list, the encoder's delay is there.
+	bare := change(t, data, "elst", 0, []byte("\x00\x00\x00\x00\x00\x00\x00\x00")...)
+	raw := readAll(t, open(t, bytes.NewReader(bare)), 4096)
+	if len(raw) != 2*55296 || apart(raw[2*1024:][:len(full)], full) != 0 {
+		t.Fatalf("%d frames without an edit list, %d with it", len(raw)/2, len(full)/2)
+	}
+	for name, tc := range map[string]struct {
+		data     []byte
+		from, to int
+	}{
+		"shorter edit":    {change(t, data, "elst", 8, slices.Concat(u32(22050), u32(1024))...), 1024, 1024 + 22050},
+		"edit past all":   {change(t, data, "elst", 8, slices.Concat(u32(22050), u32(1<<30))...), 0, len(raw) / 2},
+		"a pause":         {change(t, data, "elst", 12, u32(math.MaxUint32)...), 0, len(raw) / 2},
+		"iTunes":          {withTag(t, bare, " 00000000 00000840 000000E3 000000000000CEDD 00000000 00000000"), 0x840, 0x840 + 0xcedd},
+		"iTunes nonsense": {withTag(t, bare, " 00000000 00000840 000000E3 00000000FFFFCEDD"), 0, len(raw) / 2},
+		"iTunes junk":     {withTag(t, bare, " 0 zz"), 0, len(raw) / 2},
+	} {
+		r := open(t, bytes.NewReader(tc.data))
+		got := readAll(t, r, 4096)
+		if len(got) != 2*(tc.to-tc.from) || apart(got, raw[2*tc.from:2*tc.to]) != 0 {
+			t.Errorf("%s: %d frames, want %d", name, len(got)/2, tc.to-tc.from)
+		}
+		if err := r.SeekFrame(context.Background(), 5000); err != nil {
+			t.Fatal(err)
+		}
+		if apart(readAll(t, r, 4096), got[2*5000:]) != 0 {
+			t.Errorf("%s: a seek is off", name)
+		}
+	}
+}
 
 // frames splits an ADTS stream.
 func frames(data []byte) (out [][]byte) {
@@ -357,7 +414,7 @@ func TestErrors(t *testing.T) {
 func TestPlays(t *testing.T) {
 	data := load(t, "stereo.m4a")
 	clip, err := ggau.Decode(context.Background(), open(t, bytes.NewReader(data)))
-	if err != nil || clip.Frames() != 60187 { // at 48 kHz
+	if err != nil || clip.Frames() != 54243*48000/44100 {
 		t.Fatalf("Decode: %d frames, %v", clip.Frames(), err)
 	}
 	w := ggautest.NewWorld()

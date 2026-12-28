@@ -6,6 +6,9 @@ import (
 	"io"
 	"iter"
 	"math"
+	"math/bits"
+	"strconv"
+	"strings"
 
 	"github.com/gen2brain/aac"
 )
@@ -29,6 +32,18 @@ type mp4 struct {
 	sizes   []uint32
 	at      int64 // the next unit
 	unit    []byte
+
+	timescale uint32 // of the track, in a second
+	length    uint64 // of all units
+	edits     []edit
+	movie     uint32    // the timescale of the edits' lengths
+	gapless   *[3]int64 // iTunes' delay, padding and length
+}
+
+// edit is a part of the track that is to be played.
+type edit struct {
+	length uint64
+	start  int64
 }
 
 // box is a part of the file, or of another box.
@@ -123,6 +138,7 @@ func readMP4(in *input) (*mp4, error) {
 			}
 			return nil, invalid("an empty track")
 		}
+		f.readTimes(movie, x.body)
 		return f, f.seek(context.Background(), 0)
 	}
 	if other != "" {
@@ -310,7 +326,127 @@ func (f *mp4) readTables(stbl []byte, end int64) error {
 		n--
 	}
 	f.offsets, f.sizes = f.offsets[:n], f.sizes[:n]
+
+	left := uint32(n)
+	for b := table(find(stbl, "stts"), 8); len(b) > 0 && left > 0; b = b[8:] {
+		k := min(left, binary.BigEndian.Uint32(b))
+		f.length += uint64(k) * uint64(binary.BigEndian.Uint32(b[4:]))
+		left -= k
+	}
+	if left > 0 {
+		f.length = 0
+	}
 	return nil
+}
+
+// readTimes finds what of the track is to be played.
+func (f *mp4) readTimes(movie, trak []byte) {
+	f.timescale = timescale(find(trak, "mdia", "mdhd"))
+	f.movie = timescale(find(movie, "mvhd"))
+	if b := find(trak, "edts", "elst"); len(b) > 0 {
+		size := 12
+		if b[0] == 1 {
+			size = 20
+		}
+		for e := table(b, size); len(e) > 0; e = e[size:] {
+			x := edit{uint64(binary.BigEndian.Uint32(e)), int64(int32(binary.BigEndian.Uint32(e[4:])))}
+			if size == 20 {
+				x = edit{binary.BigEndian.Uint64(e), int64(binary.BigEndian.Uint64(e[8:]))}
+			}
+			if x.start >= 0 && len(f.edits) < 2 { // others are pauses
+				f.edits = append(f.edits, x)
+			}
+		}
+	}
+	meta := find(movie, "udta", "meta")
+	if len(meta) < 4 {
+		return
+	}
+	for x := range boxes(find(meta[4:], "ilst")) {
+		if name, data := find(x.body, "name"), find(x.body, "data"); x.kind == "----" && len(name) > 4 && string(name[4:]) == "iTunSMPB" && len(data) > 8 {
+			f.gapless = parseGapless(string(data[8:]))
+		}
+	}
+}
+
+func timescale(head []byte) uint32 {
+	at := 12
+	if len(head) > 0 && head[0] == 1 {
+		at = 20
+	}
+	if len(head) < at+4 {
+		return 0
+	}
+	return binary.BigEndian.Uint32(head[at:])
+}
+
+// parseGapless reads iTunes' delay, padding and length, or returns nil.
+func parseGapless(s string) *[3]int64 {
+	words := strings.Fields(s)
+	if len(words) < 4 {
+		return nil
+	}
+	var out [3]int64
+	for i := range out {
+		v, err := strconv.ParseInt(words[i+1], 16, 48)
+		if err != nil || v < 0 {
+			return nil
+		}
+		out[i] = v
+	}
+	return &out
+}
+
+// span tells where the audio starts and ends in the frames of all units. size
+// is how many there are in one.
+func (f *mp4) span(rate int, size int64) (first, end int64) {
+	all := int64(len(f.sizes)) * size
+	if g := f.gapless; g != nil && g[2] > 0 {
+		// HE-AAC may count at half the rate. The number of units tells, which
+		// is also a check.
+		for _, k := range []int64{1, 2} {
+			if sum := k * (g[0] + g[1] + g[2]); sum <= all && sum > all-2*size {
+				return k * g[0], k * (g[0] + g[2])
+			}
+		}
+	}
+	end = all
+	if f.timescale == 0 {
+		return 0, end
+	}
+	// The last unit may be told to be shorter.
+	if n := scale(f.length, uint32(rate), f.timescale); n > all-size && n < all {
+		end = n
+	}
+	if len(f.edits) == 0 {
+		return 0, end
+	}
+	e := f.edits[0]
+	if first = scale(uint64(e.start), uint32(rate), f.timescale); first >= end {
+		return 0, end
+	}
+	if len(f.edits) == 1 && e.length > 0 && f.movie > 0 {
+		// Its length is often in milliseconds: only take one that is shorter
+		// by more than that.
+		n := first + scale(e.length, uint32(rate), f.movie)
+		if n+int64(rate)/int64(f.movie)+1 < end {
+			end = n
+		}
+	}
+	return first, end
+}
+
+// scale returns v*num/den, rounded, or less than all of a file if that is out
+// of range.
+func scale(v uint64, num, den uint32) int64 {
+	hi, lo := bits.Mul64(v, uint64(num))
+	lo, carry := bits.Add64(lo, uint64(den/2), 0)
+	hi += carry
+	if hi >= uint64(den) {
+		return math.MaxInt64 / 4
+	}
+	q, _ := bits.Div64(hi, lo, uint64(den))
+	return int64(min(q, math.MaxInt64/4))
 }
 
 func (f *mp4) next(ctx context.Context) ([]byte, error) {

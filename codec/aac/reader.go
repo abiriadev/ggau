@@ -65,7 +65,9 @@ type Reader struct {
 	format   ggau.Format
 	size     int64 // frames in a unit
 
-	end int64 // -1 if it is not known yet
+	// The audio is from first to end, counted from the first unit. end is -1
+	// if it is not known yet.
+	first, end int64
 
 	at   int64     // where the next unit starts
 	from int64     // the next frame to return
@@ -98,15 +100,15 @@ func NewReader(r io.Reader) (*Reader, error) {
 		return nil, classifyErr(err)
 	}
 	d := &Reader{seekable: in.s != nil, end: -1}
+	var file *mp4
 	if len(head) == 8 && string(head[4:]) == "ftyp" {
 		if !d.seekable {
 			return nil, unsupported("an MP4 file from a reader that cannot seek")
 		}
-		f, err := readMP4(in)
-		if err != nil {
+		if file, err = readMP4(in); err != nil {
 			return nil, classifyErr(err)
 		}
-		d.units, d.config = f, f.config
+		d.units, d.config = file, file.config
 	} else {
 		s, err := newADTS(ctx, in)
 		if err != nil {
@@ -120,6 +122,10 @@ func NewReader(r io.Reader) (*Reader, error) {
 	if n := d.units.count(); n >= 0 {
 		d.end = n * d.size
 	}
+	if file != nil {
+		d.first, d.end = file.span(d.format.SampleRate, d.size)
+	}
+	d.from = d.first
 	return d, nil
 }
 
@@ -189,7 +195,7 @@ func (d *Reader) Format() ggau.Format { return d.format }
 
 // Frames implements ggau.Sized. It is unknown for a non-seekable stream until
 // the stream has ended.
-func (d *Reader) Frames() (n int64, known bool) { return max(0, d.end), d.end >= 0 }
+func (d *Reader) Frames() (n int64, known bool) { return max(0, d.end-d.first), d.end >= 0 }
 
 // CanSeek implements ggau.Seeker. It is true if the underlying reader can seek.
 func (d *Reader) CanSeek() bool { return d.seekable }
@@ -211,7 +217,7 @@ func (d *Reader) ReadFrames(ctx context.Context, dst []float32) (n int, err erro
 		}
 		if len(d.rest) == 0 {
 			if err := d.read(ctx); err == io.EOF {
-				d.end = d.pos
+				d.end = d.first + d.pos
 				d.atEOF = true
 			} else if ctx.Err() != nil {
 				return n, ctx.Err()
@@ -303,7 +309,8 @@ func (d *Reader) SeekFrame(ctx context.Context, target int64) error {
 	if d.config.SBR {
 		before = prerollHE
 	}
-	unit := max(0, target/d.size-before)
+	to := d.first + target
+	unit := max(0, to/d.size-before)
 	if err := d.units.seek(ctx, unit); err != nil {
 		if ctx.Err() != nil {
 			d.err = ctx.Err()
@@ -313,7 +320,7 @@ func (d *Reader) SeekFrame(ctx context.Context, target int64) error {
 		return d.err
 	}
 	d.dec.Reset()
-	d.at, d.from, d.pos = unit*d.size, target, target
+	d.at, d.from, d.pos = unit*d.size, to, target
 	return nil
 }
 
