@@ -76,13 +76,18 @@ func NewReader(r io.Reader) (*Reader, error) {
 		if err != nil {
 			return nil, err
 		}
-		info, tagged = findInfo(bufio.NewReaderSize(r, infoSpan))
+		if info, tagged, err = findInfo(bufio.NewReaderSize(r, infoSpan)); err != nil {
+			return nil, classifyErr(err)
+		}
 		if _, err := s.Seek(from, io.SeekStart); err != nil {
 			return nil, err
 		}
 	} else {
 		br := bufio.NewReaderSize(r, infoSpan)
-		info, tagged = findInfo(br)
+		var err error
+		if info, tagged, err = findInfo(br); err != nil {
+			return nil, classifyErr(err)
+		}
 		// Hide non-working io.Seeker (such as a pipe *os.File) from go-mp3.
 		src = struct{ io.Reader }{br}
 	}
@@ -166,11 +171,15 @@ func (d *Reader) ReadFrames(ctx context.Context, dst []float32) (n int, err erro
 		}
 		if d.cut >= 0 {
 			if d.pos == d.cut {
-				if d.ends() {
-					d.frames = d.pos
-					d.atEOF = true
-					d.err = io.EOF
-					return n, io.EOF
+				ended, err := d.ends(ctx)
+				if err != nil {
+					if ctx.Err() == nil {
+						d.err = err
+					}
+					return n, err
+				}
+				if ended {
+					return n, d.finish()
 				}
 				continue
 			}
@@ -210,42 +219,55 @@ func (d *Reader) ReadFrames(ctx context.Context, dst []float32) (n int, err erro
 		}
 		if rerr != nil {
 			if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
-				d.frames = d.pos
-				d.atEOF = true
-				d.err = io.EOF
-				return n, io.EOF
+				return n, d.finish()
 			}
 			d.err = classifyErr(rerr)
 			return n, d.err
 		}
 		if k == 0 && got == 0 && d.rem < wantBytes {
-			d.frames = d.pos
-			d.atEOF = true
-			d.err = io.EOF
-			return n, io.EOF
+			return n, d.finish()
 		}
 	}
 	return n, nil
 }
 
-// ends reports whether a stream has nothing after its padding. If it has more,
-// the padding is kept for reading and the stream goes on.
-func (d *Reader) ends() bool {
-	d.cut = -1
-	size := int(d.tail)*bytesPerFrm + 1
-	for d.rem < size {
+// finish notes that the stream has ended here, and returns io.EOF.
+func (d *Reader) finish() error {
+	// A file cut short may end before the frame sought.
+	d.pos = max(0, d.pos-d.skip)
+	d.skip = 0
+	d.frames = d.pos
+	d.atEOF = true
+	d.err = io.EOF
+	return io.EOF
+}
+
+// ends reports whether a stream has just its padding left. If it has more, or
+// less because it was cut short, what was read is kept and the stream goes on.
+// After an error it can be called again.
+func (d *Reader) ends(ctx context.Context) (bool, error) {
+	padding := int(d.tail) * bytesPerFrm
+	for d.rem <= padding {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		var got int
 		err := safeCall(func() error {
 			var e error
-			got, e = d.dec.Read(d.raw[d.rem:size])
+			got, e = d.dec.Read(d.raw[d.rem : padding+1])
 			return e
 		})
 		d.rem += got
-		if err != nil || got == 0 {
-			return true
+		if err == io.EOF || err == io.ErrUnexpectedEOF || err == nil && got == 0 {
+			d.cut = -1
+			return d.rem == padding, nil
+		}
+		if err != nil {
+			return false, classifyErr(err)
 		}
 	}
-	return false
+	d.cut = -1
+	return false, nil
 }
 
 // preroll is how many frames are decoded and left out before the target of a
