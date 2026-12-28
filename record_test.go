@@ -8,8 +8,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/ironpark/ggau"
-	"github.com/ironpark/ggau/ggautest"
+	"github.com/ggstaxx/ggau"
+	"github.com/ggstaxx/ggau/ggautest"
 )
 
 var ctx = context.Background()

@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/driver"
 )
 
 // hold is how much silence is played after the last sound before the device is

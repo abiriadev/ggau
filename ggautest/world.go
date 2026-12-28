@@ -23,9 +23,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ironpark/ggau"
-	"github.com/ironpark/ggau/internal/bridge"
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau"
+	"github.com/ggstaxx/ggau/internal/bridge"
+	"github.com/ggstaxx/ggau/internal/driver"
 )
 
 // Rate is the sample rate of everything in a World.

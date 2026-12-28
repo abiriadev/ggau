@@ -1,4 +1,4 @@
-module github.com/ironpark/ggau
+module github.com/ggstaxx/ggau
 
 go 1.27.0
 

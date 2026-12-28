@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/driver"
 )
 
 // device is what a stream drives. All methods but wake and latency run on the

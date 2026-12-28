@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/driver"
 )
 
 // link keeps one driver stream alive. It opens the stream when it is wanted,

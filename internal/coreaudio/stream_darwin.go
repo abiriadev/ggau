@@ -8,7 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/driver"
 )
 
 // Typed handle tables map the user data of shared callbacks to Go pointers

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/driver"
 )
 
 // goid stands in for a thread id: a stream locks its goroutine to its thread.

@@ -9,7 +9,7 @@ import (
 	"io"
 	"math"
 
-	"github.com/ironpark/ggau"
+	"github.com/ggstaxx/ggau"
 )
 
 // ErrInvalid reports a cache that is damaged or from another version. The

@@ -2,7 +2,7 @@
 // root package exporting the driver contract.
 package bridge
 
-import "github.com/ironpark/ggau/internal/driver"
+import "github.com/ggstaxx/ggau/internal/driver"
 
 // Options configures an engine built by NewEngine.
 type Options struct {

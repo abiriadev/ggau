@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/driver"
 )
 
 // These tests run against real sound servers that they start themselves with

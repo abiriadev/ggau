@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/driver"
 )
 
 // These tests use the real devices. Output is all zeros. Recorded samples are

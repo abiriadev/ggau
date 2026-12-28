@@ -3,7 +3,7 @@ package wasapi
 import (
 	"fmt"
 
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/driver"
 )
 
 func (p *endpoint) find(e *iEnumerator) (*iDevice, error) {

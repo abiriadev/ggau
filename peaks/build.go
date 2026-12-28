@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/ironpark/ggau"
+	"github.com/ggstaxx/ggau"
 )
 
 // Job is a Peaks being built in the background.

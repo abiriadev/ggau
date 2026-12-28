@@ -13,7 +13,7 @@ import (
 	"math/bits"
 	"sync/atomic"
 
-	"github.com/ironpark/ggau"
+	"github.com/ggstaxx/ggau"
 )
 
 // DefaultResolution is the number of frames in the finest bucket unless

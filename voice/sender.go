@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ironpark/ggau"
-	"github.com/ironpark/ggau/internal/mix"
+	"github.com/ggstaxx/ggau"
+	"github.com/ggstaxx/ggau/internal/mix"
 )
 
 // DefaultBitrate is the Sender's bitrate unless configured, in bits per second.

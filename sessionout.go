@@ -4,7 +4,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ironpark/ggau/internal/mix"
+	"github.com/ggstaxx/ggau/internal/mix"
 )
 
 const (

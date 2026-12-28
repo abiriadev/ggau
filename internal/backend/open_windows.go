@@ -1,8 +1,8 @@
 package backend
 
 import (
-	"github.com/ironpark/ggau/internal/driver"
-	"github.com/ironpark/ggau/internal/wasapi"
+	"github.com/ggstaxx/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/wasapi"
 )
 
 func open() (driver.Backend, error) { return wasapi.New() }

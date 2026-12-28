@@ -8,7 +8,7 @@ import (
 	"io"
 	"math"
 
-	"github.com/ironpark/ggau"
+	"github.com/ggstaxx/ggau"
 )
 
 var le = binary.LittleEndian

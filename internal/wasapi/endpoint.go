@@ -3,7 +3,7 @@ package wasapi
 import (
 	"fmt"
 
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/driver"
 )
 
 // role is a default device: the one of a flow for a role.

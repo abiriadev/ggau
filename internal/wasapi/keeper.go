@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/driver"
 )
 
 // closeLimit bounds how long closing waits for the keeper's thread, which hangs

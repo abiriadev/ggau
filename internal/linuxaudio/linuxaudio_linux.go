@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/driver"
 )
 
 const (

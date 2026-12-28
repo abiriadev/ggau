@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ironpark/ggau"
-	"github.com/ironpark/ggau/ggautest"
+	"github.com/ggstaxx/ggau"
+	"github.com/ggstaxx/ggau/ggautest"
 )
 
 // TestEverythingAtOnce calls all public methods from many goroutines while

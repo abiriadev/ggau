@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/ironpark/ggau"
+	"github.com/ggstaxx/ggau"
 )
 
 var (

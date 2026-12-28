@@ -12,9 +12,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/ironpark/ggau"
-	"github.com/ironpark/ggau/ggautest"
-	"github.com/ironpark/ggau/voice"
+	"github.com/ggstaxx/ggau"
+	"github.com/ggstaxx/ggau/ggautest"
+	"github.com/ggstaxx/ggau/voice"
 )
 
 // call sends what a hears to b, delayed by the network.

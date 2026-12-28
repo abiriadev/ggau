@@ -4,7 +4,7 @@ import (
 	"math/bits"
 	"time"
 
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/driver"
 )
 
 // ticks counts 100 ns units, WASAPI's REFERENCE_TIME. Its performance counter

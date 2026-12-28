@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ironpark/ggau"
+	"github.com/ggstaxx/ggau"
 )
 
 // TestSystemOutput plays silence on the default device: GGAU_DEVICE_TEST=1.

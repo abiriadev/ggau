@@ -10,10 +10,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/ironpark/ggau"
-	"github.com/ironpark/ggau/ggautest"
-	"github.com/ironpark/ggau/internal/bridge"
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau"
+	"github.com/ggstaxx/ggau/ggautest"
+	"github.com/ggstaxx/ggau/internal/bridge"
+	"github.com/ggstaxx/ggau/internal/driver"
 )
 
 // shim changes what a World's driver does. Fields that are nil change nothing.

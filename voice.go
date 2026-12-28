@@ -3,7 +3,7 @@ package ggau
 import (
 	"sync/atomic"
 
-	"github.com/ironpark/ggau/internal/mix"
+	"github.com/ggstaxx/ggau/internal/mix"
 )
 
 // segment is the audio of a player from one seek to the next, in 48 kHz frames.

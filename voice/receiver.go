@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ironpark/ggau"
-	"github.com/ironpark/ggau/internal/mix"
+	"github.com/ggstaxx/ggau"
+	"github.com/ggstaxx/ggau/internal/mix"
 )
 
 // DefaultMaxDelay bounds the jitter buffer unless configured.

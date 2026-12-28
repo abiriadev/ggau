@@ -6,7 +6,7 @@ import (
 	"io"
 	"math"
 
-	"github.com/ironpark/ggau"
+	"github.com/ggstaxx/ggau"
 )
 
 // Encoding is how a Writer stores samples.

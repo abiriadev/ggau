@@ -3,7 +3,7 @@ package ggau
 import (
 	"errors"
 
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/driver"
 )
 
 // Errors are wrapped with details; test for them with errors.Is.

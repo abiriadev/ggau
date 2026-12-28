@@ -1,6 +1,6 @@
 package ggau
 
-import "github.com/ironpark/ggau/internal/mix"
+import "github.com/ggstaxx/ggau/internal/mix"
 
 // converter changes the sample rate of a stream, or passes it through.
 type converter struct {

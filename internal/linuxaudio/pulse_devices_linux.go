@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/driver"
 	"github.com/jfreymuth/pulse/proto"
 )
 

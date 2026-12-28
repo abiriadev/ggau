@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ironpark/ggau/internal/backend"
-	"github.com/ironpark/ggau/internal/bridge"
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/backend"
+	"github.com/ggstaxx/ggau/internal/bridge"
+	"github.com/ggstaxx/ggau/internal/driver"
 )
 
 // Config configures an Engine. The zero value plays on the default device.

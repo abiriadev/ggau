@@ -6,8 +6,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ironpark/ggau/internal/driver"
-	"github.com/ironpark/ggau/internal/mix"
+	"github.com/ggstaxx/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/mix"
 )
 
 // tap carries captured audio from a driver's callback to a Sink. The callback

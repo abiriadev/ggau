@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ironpark/ggau/internal/driver"
+	"github.com/ggstaxx/ggau/internal/driver"
 	"github.com/jfreymuth/pulse/proto"
 	"golang.org/x/sys/unix"
 )
