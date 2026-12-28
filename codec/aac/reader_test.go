@@ -312,6 +312,27 @@ func TestDamage(t *testing.T) {
 	})
 }
 
+// A damaged unit may say that the file is of HE-AAC. The others tell that it is
+// not.
+func TestDamagedFormat(t *testing.T) {
+	good, bad := adtsFrame(4, 1, quiet(false)), adtsFrame(4, 1, quiet(true))
+	for name, data := range map[string][]byte{
+		"first":  slices.Concat(bad, repeat(good, 30)),
+		"second": slices.Concat(good, bad, repeat(good, 29)),
+		"late":   slices.Concat(repeat(good, 30), bad),
+	} {
+		for _, src := range []io.Reader{bytes.NewReader(data), stream(data)} {
+			r := open(t, src)
+			if want := (ggau.Format{SampleRate: 44100, Channels: 1}); r.Format() != want {
+				t.Errorf("%s: format %v, want %v", name, r.Format(), want)
+			}
+			if n := len(readAll(t, r, 4096)); n != 31*1024 {
+				t.Errorf("%s: %d frames", name, n)
+			}
+		}
+	}
+}
+
 // endless is data that goes on with junk, and cancels after some reads of it.
 type endless struct {
 	data   io.Reader
@@ -411,6 +432,7 @@ func TestErrors(t *testing.T) {
 		"no units":        {bytes.NewReader(change(t, data, "stsz", 8, u32(0)...)), aac.ErrInvalid},
 		"no chunks":       {bytes.NewReader(change(t, data, "stco", -4, []byte("free")...)), aac.ErrInvalid},
 		"many same units": {bytes.NewReader(change(t, data, "stsz", 4, slices.Concat(u32(1), u32(math.MaxUint32))...)), aac.ErrInvalid},
+		"a rate too low":  {bytes.NewReader(film{config: explicitRate(500), rate: 500, unit: 1024, units: [][]byte{quiet(false)}}.bytes()), aac.ErrUnsupported},
 	} {
 		start := time.Now()
 		if _, err := aac.NewReader(tc.r); !errors.Is(err, tc.want) {
