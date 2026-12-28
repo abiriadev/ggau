@@ -4,6 +4,7 @@ package flac
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -39,7 +40,8 @@ type Reader struct {
 	br        *bufio.Reader
 	rs        io.ReadSeeker // nil if underlying reader cannot seek
 	dataStart int64         // byte offset of the first FLAC audio frame
-	index     []seekPoint   // built lazily on first SeekFrame
+	fixed     int64         // block size if all but the last frame have the same, or 0
+	index     []seekPoint   // built only if a search for a frame fails
 	indexed   bool
 
 	format ggau.Format
@@ -105,10 +107,15 @@ func NewReader(r io.Reader) (*Reader, error) {
 	if info.NSamples > 0 && info.NSamples <= math.MaxInt64 {
 		frames = int64(info.NSamples)
 	}
+	var fixed int64
+	if info.BlockSizeMin == info.BlockSizeMax {
+		fixed = int64(info.BlockSizeMax)
+	}
 	return &Reader{
 		br:        br,
 		rs:        rs,
 		dataStart: dataStart,
+		fixed:     fixed,
 		format:    f,
 		scale:     float32(1.0 / math.Ldexp(1, int(info.BitsPerSample)-1)),
 		frames:    frames,
@@ -142,6 +149,9 @@ func (d *Reader) ReadFrames(ctx context.Context, dst []float32) (n int, err erro
 		if len(d.pending) == 0 {
 			if err := d.decodeNext(); err != nil {
 				if err == io.EOF {
+					// A file cut short may end before the frame sought.
+					d.pos -= d.skip
+					d.skip = 0
 					d.frames = d.pos
 					d.atEOF = true
 				}
@@ -175,6 +185,21 @@ func (d *Reader) SeekFrame(ctx context.Context, target int64) error {
 	d.pending = d.pending[:0]
 	d.skip = 0
 	d.err = nil
+	if !d.indexed && d.frames >= 0 {
+		if target >= d.frames {
+			d.pos = d.frames
+			d.atEOF = true
+			return nil
+		}
+		pt, ok, err := d.search(ctx, target)
+		if err != nil {
+			d.err = err
+			return err
+		}
+		if ok {
+			return d.jump(pt, target)
+		}
+	}
 	if !d.indexed {
 		if err := d.buildIndex(ctx); err != nil {
 			d.err = err
@@ -194,7 +219,11 @@ func (d *Reader) SeekFrame(ctx context.Context, target int64) error {
 		d.atEOF = true
 		return nil
 	}
-	pt := d.index[i]
+	return d.jump(d.index[i], target)
+}
+
+// jump goes to a frame in the FLAC frame at pt or in one of those after it.
+func (d *Reader) jump(pt seekPoint, target int64) error {
 	if _, err := d.rs.Seek(pt.offset, io.SeekStart); err != nil {
 		d.err = err
 		return err
@@ -204,6 +233,123 @@ func (d *Reader) SeekFrame(ctx context.Context, target int64) error {
 	d.pos = target
 	d.skip = target - pt.sample
 	return nil
+}
+
+const (
+	// searchStop is how many bytes before a frame are decoded rather than
+	// searched further.
+	searchStop = 32 << 10
+	// searchSpan is how far to look for the start of a frame. The largest
+	// frames of two channels are shorter.
+	searchSpan = 1 << 20
+)
+
+// search finds a FLAC frame shortly before the target or with it, by halving
+// the part of the file it can be in. ok is false if the stream does not allow
+// that: an index is needed then.
+func (d *Reader) search(ctx context.Context, target int64) (pt seekPoint, ok bool, err error) {
+	end, err := d.rs.Seek(0, io.SeekEnd)
+	if err != nil {
+		return pt, false, err
+	}
+	if _, err := d.rs.Seek(d.dataStart, io.SeekStart); err != nil {
+		return pt, false, err
+	}
+	var like [4]byte
+	if _, err := io.ReadFull(d.rs, like[:]); err != nil {
+		return pt, false, nil
+	}
+	pt = seekPoint{offset: d.dataStart}
+	lo, hi := d.dataStart, end // hi is where the target is known to be before
+	top := d.frames
+	for hi-lo > searchStop {
+		if err := ctx.Err(); err != nil {
+			return pt, false, err
+		}
+		mid := lo + (hi-lo)/2
+		next, found, err := d.frameAfter(like, mid, hi, pt.sample, top)
+		if err != nil {
+			return pt, false, err
+		}
+		switch {
+		case !found || next.sample > target:
+			hi = mid
+			if found {
+				top = next.sample
+			}
+		default:
+			pt, lo = next, next.offset
+		}
+	}
+	// What looks like a header may be music. The checksum of a whole frame
+	// tells.
+	if _, err := d.rs.Seek(pt.offset, io.SeekStart); err != nil {
+		return pt, false, err
+	}
+	d.br.Reset(d.rs)
+	var fr *frame.Frame
+	perr := safeCall(func() error {
+		var e error
+		fr, e = frame.Parse(d.br)
+		return e
+	})
+	if perr != nil || fr == nil {
+		return pt, false, nil
+	}
+	sample, ok := d.sampleOf(&fr.Header)
+	return pt, ok && sample == pt.sample, nil
+}
+
+// frameAfter finds the first FLAC frame that starts in [from, to) and has a
+// sample number in (after, before). like is how the first frame starts.
+func (d *Reader) frameAfter(like [4]byte, from, to, after, before int64) (pt seekPoint, found bool, err error) {
+	if _, err := d.rs.Seek(from, io.SeekStart); err != nil {
+		return pt, false, err
+	}
+	d.br.Reset(d.rs)
+	to = min(to, from+searchSpan)
+	for off := from; off < to; off++ {
+		// The longest header has 16 bytes.
+		b, err := d.br.Peek(16)
+		if len(b) < 2 {
+			if err == io.EOF {
+				err = nil
+			}
+			return pt, false, err
+		}
+		// All frames have the sync code, the kind of block size, the sample
+		// rate and the sample size in common.
+		if len(b) >= 4 && b[0] == like[0] && b[1] == like[1] && b[2]&0x0f == like[2]&0x0f && b[3]&0x0f == like[3]&0x0f {
+			var fr *frame.Frame
+			perr := safeCall(func() error {
+				var e error
+				fr, e = frame.New(bytes.NewReader(b))
+				return e
+			})
+			if perr == nil && fr != nil && fr.Channels.Count() == d.format.Channels {
+				if s, ok := d.sampleOf(&fr.Header); ok && s > after && s < before {
+					return seekPoint{sample: s, offset: off, frames: int(fr.BlockSize)}, true, nil
+				}
+			}
+		}
+		if _, err := d.br.Discard(1); err != nil {
+			return pt, false, err
+		}
+	}
+	return pt, false, nil
+}
+
+// sampleOf is the number of a FLAC frame's first sample. ok is false if the
+// header does not tell.
+func (d *Reader) sampleOf(h *frame.Header) (n int64, ok bool) {
+	if h.Num > math.MaxInt64>>16 {
+		return 0, false
+	}
+	if !h.HasFixedBlockSize {
+		return int64(h.Num), true
+	}
+	// The last frame may be shorter, so its own size does not do.
+	return int64(h.Num) * d.fixed, d.fixed > 0
 }
 
 // buildIndex scans FLAC frame offsets using cumulative BlockSize so seeking
