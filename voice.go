@@ -177,9 +177,7 @@ func (p *Player) play(m *mixer, out []float32, on bool) (n int, more bool) {
 	if step == 0 && v.gate == rampFrames && v.gain.left == 0 {
 		switch g := float32(v.gain.cur); g {
 		case 1:
-			for i, s := range buf {
-				out[i] += s
-			}
+			mix.MixAdd(out[:len(buf)], buf)
 			if got > 0 {
 				v.last = [2]float32{buf[2*got-2], buf[2*got-1]}
 			}
@@ -188,9 +186,7 @@ func (p *Player) play(m *mixer, out []float32, on bool) (n int, more bool) {
 				v.last = [2]float32{}
 			}
 		default:
-			for i, s := range buf {
-				out[i] += s * g
-			}
+			mix.MixAddScale(out[:len(buf)], buf, g)
 			if got > 0 {
 				v.last = [2]float32{buf[2*got-2] * g, buf[2*got-1] * g}
 			}

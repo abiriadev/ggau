@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 
 	"github.com/ggstaxx/ggau"
+	"github.com/ggstaxx/ggau/internal/mix"
 )
 
 // DefaultResolution is the number of frames in the finest bucket unless
@@ -184,18 +185,24 @@ func (p *Peaks) append(s []float32, ch int) {
 		n := min(p.res-p.have, len(s)/ch)
 		part := s[:n*ch]
 		if ch == 1 {
-			a := p.acc[0]
-			for _, v := range part {
-				a.add(v)
+			minV, maxV, sumSq, valid := mix.StatsMono(part)
+			if valid {
+				p.acc[0].min = min(p.acc[0].min, minV)
+				p.acc[0].max = max(p.acc[0].max, maxV)
+				p.acc[0].power += sumSq
 			}
-			p.acc[0] = a
 		} else {
-			a, b := p.acc[0], p.acc[1]
-			for i := 0; i+1 < len(part); i += 2 {
-				a.add(part[i])
-				b.add(part[i+1])
+			min0, max0, min1, max1, sumSq0, sumSq1, valid0, valid1 := mix.StatsStereo(part)
+			if valid0 {
+				p.acc[0].min = min(p.acc[0].min, min0)
+				p.acc[0].max = max(p.acc[0].max, max0)
+				p.acc[0].power += sumSq0
 			}
-			p.acc[0], p.acc[1] = a, b
+			if valid1 {
+				p.acc[1].min = min(p.acc[1].min, min1)
+				p.acc[1].max = max(p.acc[1].max, max1)
+				p.acc[1].power += sumSq1
+			}
 		}
 		s = s[n*ch:]
 		if p.have += n; p.have == p.res {

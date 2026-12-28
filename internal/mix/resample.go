@@ -303,13 +303,23 @@ func (r *Resampler) emit(dst []float32) {
 		row := min(int(at), r.phases-1)
 		frac := float32(at - float64(row))
 		h := r.table[row*r.taps:][:2*r.taps]
-		for c := range r.ch {
-			x := r.buf[c][r.start:][:r.taps]
+		if r.ch == 2 {
+			x0 := r.buf[0][r.start:][:r.taps]
+			x1 := r.buf[1][r.start:][:r.taps]
 			if frac == 0 {
-				dst[c] = dot(h[:r.taps], x)
+				dst[0], dst[1] = dotStereo(h[:r.taps], x0, x1)
+			} else {
+				a0, b0, a1, b1 := dot2Stereo(h[:r.taps], h[r.taps:], x0, x1)
+				dst[0] = a0 + (b0-a0)*frac
+				dst[1] = a1 + (b1-a1)*frac
+			}
+		} else {
+			x := r.buf[0][r.start:][:r.taps]
+			if frac == 0 {
+				dst[0] = dot(h[:r.taps], x)
 			} else {
 				a, b := dot2(h[:r.taps], h[r.taps:], x)
-				dst[c] = a + (b-a)*frac
+				dst[0] = a + (b-a)*frac
 			}
 		}
 	}
@@ -403,50 +413,4 @@ func gcd(a, b int) int {
 		a, b = b, a%b
 	}
 	return a
-}
-
-// dot is the sum of h[i]*x[i]. The slices have the same, even length.
-func dot(h, x []float32) float32 {
-	var a, b, c, d, e, f, g, i float32
-	for len(h) >= 8 && len(x) >= 8 {
-		a += h[0] * x[0]
-		b += h[1] * x[1]
-		c += h[2] * x[2]
-		d += h[3] * x[3]
-		e += h[4] * x[4]
-		f += h[5] * x[5]
-		g += h[6] * x[6]
-		i += h[7] * x[7]
-		h, x = h[8:], x[8:]
-	}
-	for len(h) >= 2 && len(x) >= 2 {
-		a += h[0] * x[0]
-		b += h[1] * x[1]
-		h, x = h[2:], x[2:]
-	}
-	return ((a + e) + (b + f)) + ((c + g) + (d + i))
-}
-
-// dot2 is dot for two rows at once.
-func dot2(h, k, x []float32) (float32, float32) {
-	var a, b, c, d, e, f, g, i float32
-	for len(h) >= 4 && len(k) >= 4 && len(x) >= 4 {
-		a += h[0] * x[0]
-		b += h[1] * x[1]
-		c += h[2] * x[2]
-		d += h[3] * x[3]
-		e += k[0] * x[0]
-		f += k[1] * x[1]
-		g += k[2] * x[2]
-		i += k[3] * x[3]
-		h, k, x = h[4:], k[4:], x[4:]
-	}
-	for len(h) >= 2 && len(k) >= 2 && len(x) >= 2 {
-		a += h[0] * x[0]
-		b += h[1] * x[1]
-		e += k[0] * x[0]
-		f += k[1] * x[1]
-		h, k, x = h[2:], k[2:], x[2:]
-	}
-	return (a + c) + (b + d), (e + g) + (f + i)
 }

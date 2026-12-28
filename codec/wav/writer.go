@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/ggstaxx/ggau"
+	"github.com/ggstaxx/ggau/internal/mix"
 )
 
 // Encoding is how a Writer stores samples.
@@ -154,9 +155,7 @@ func (e *Writer) write(b []byte) error {
 func (e *Writer) encode(dst []byte, src []float32) {
 	switch e.enc {
 	case PCM16:
-		for i, v := range src {
-			le.PutUint16(dst[2*i:], uint16(quantize(v, 1<<15)))
-		}
+		mix.Float32ToPCM16(dst, src)
 	case PCM24:
 		for i, v := range src {
 			q := quantize(v, 1<<23)

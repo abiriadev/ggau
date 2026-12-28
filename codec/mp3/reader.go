@@ -5,12 +5,12 @@ package mp3
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 
 	"github.com/ggstaxx/ggau"
+	"github.com/ggstaxx/ggau/internal/mix"
 	gomp3 "github.com/hajimehoshi/go-mp3"
 )
 
@@ -197,9 +197,7 @@ func (d *Reader) SeekFrame(ctx context.Context, target int64) error {
 }
 
 func decode16LE(dst []float32, src []byte) {
-	for i := range dst {
-		dst[i] = float32(int16(binary.LittleEndian.Uint16(src[2*i:]))) / (1 << 15)
-	}
+	mix.PCM16ToFloat32(dst, src)
 }
 
 func isSeekable(r io.Reader) bool {

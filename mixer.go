@@ -5,6 +5,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/ggstaxx/ggau/internal/mix"
 )
 
 // chunk is the most frames mixed in one go.
@@ -357,13 +359,11 @@ func (m *mixer) mixChunk(dst []float32) {
 			dst[i] *= g
 			dst[i+1] *= g
 		}
-	} else if g := float32(m.gain.cur); g != 1 {
-		for i, v := range dst {
-			dst[i] = v * g
-		}
-	}
-	for i, v := range dst {
-		dst[i] = min(max(v, -1), 1)
+		mix.Clamp(dst)
+	} else if g := float32(m.gain.cur); g == 1 {
+		mix.Clamp(dst)
+	} else {
+		mix.ScaleClamp(dst, g)
 	}
 	m.level.add(dst, 2)
 	m.mixed.Store(at + int64(len(dst)/2))
@@ -375,17 +375,12 @@ func (s *strip) output(dst, src []float32, busy bool) {
 	if s.gain.left == 0 {
 		switch g := float32(s.gain.cur); g {
 		case 1:
-			for i, v := range src {
-				dst[i] += v
-			}
+			mix.MixAdd(dst[:len(src)], src)
 		case 0:
 			clear(src)
 		default:
-			for i, v := range src {
-				v *= g
-				src[i] = v
-				dst[i] += v
-			}
+			mix.Scale(src, g)
+			mix.MixAdd(dst[:len(src)], src)
 		}
 	} else {
 		for i := 0; i < len(src); i += 2 {

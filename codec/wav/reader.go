@@ -9,6 +9,7 @@ import (
 	"math"
 
 	"github.com/ggstaxx/ggau"
+	"github.com/ggstaxx/ggau/internal/mix"
 )
 
 var le = binary.LittleEndian
@@ -348,9 +349,7 @@ func decode8(dst []float32, src []byte) {
 }
 
 func decode16(dst []float32, src []byte) {
-	for i := range dst {
-		dst[i] = float32(int16(le.Uint16(src[2*i:]))) / (1 << 15)
-	}
+	mix.PCM16ToFloat32(dst, src)
 }
 
 func decode24(dst []float32, src []byte) {
