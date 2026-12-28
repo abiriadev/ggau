@@ -217,6 +217,10 @@ func TestStreamCallsFromCallback(t *testing.T) {
 			if c.closed {
 				<-s.ended
 			}
+			// A Stop that comes first rightly makes the restart needless.
+			for end := time.Now().Add(10 * time.Second); d.starts.Load() < c.starts && time.Now().Before(end); {
+				time.Sleep(10 * time.Microsecond)
+			}
 			must(t, s.Stop())
 			// Of the two callbacks due, the second must not have happened.
 			if n := d.calls.Load(); n != 1 {
