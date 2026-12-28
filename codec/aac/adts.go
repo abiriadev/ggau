@@ -1,0 +1,195 @@
+package aac
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"slices"
+
+	"github.com/gen2brain/aac"
+)
+
+const (
+	adtsHeader = 7
+	// maxJunk is how much may come before the first frame, besides a tag.
+	maxJunk = 1 << 20
+	// indexEvery is how many frames there are for each one in the index.
+	indexEvery = 32
+)
+
+// adts reads the frames of an ADTS stream. Whether a frame starts at some
+// place depends only on what is there, so that reading from any frame gives
+// the same ones after it.
+type adts struct {
+	in     *input
+	config aac.Config
+	blocks int     // units in a frame
+	first  []byte  // the header of the first frame
+	size   int     // of the frame returned last, which is still to be skipped
+	junk   int     // how much came before the first frame
+	index  []int64 // the offset of every so many frames
+	total  int64   // -1 if unknown
+
+	// Without seeking, the frames that are read to learn the format are kept
+	// until seek goes back to them.
+	kept   [][]byte
+	learnt bool
+}
+
+func newADTS(ctx context.Context, in *input) (*adts, error) {
+	s := &adts{in: in, total: -1}
+	if err := s.skipTag(); err != nil {
+		return nil, err
+	}
+	_, err := s.next(ctx)
+	if err == io.EOF {
+		return nil, invalid("no AAC frames")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if in.s == nil {
+		s.size, s.kept = 0, nil // it is still there to be read again
+		return s, nil
+	}
+	for n := int64(0); err == nil; n++ {
+		if n%indexEvery == 0 {
+			s.index = append(s.index, in.at)
+		}
+		s.total = n + 1
+		_, err = s.next(ctx)
+	}
+	if err != io.EOF {
+		return nil, err
+	}
+	return s, s.seek(ctx, 0)
+}
+
+// skipTag passes over an ID3v2 tag.
+func (s *adts) skipTag() error {
+	b, err := s.in.br.Peek(10)
+	if err != nil && err != io.EOF {
+		return err
+	}
+	if len(b) < 10 || string(b[:3]) != "ID3" || (b[6]|b[7]|b[8]|b[9])&0x80 != 0 {
+		return nil
+	}
+	size := 10 + (int(b[6])<<21 | int(b[7])<<14 | int(b[8])<<7 | int(b[9]))
+	if b[5]&0x10 != 0 {
+		size += 10 // a footer
+	}
+	if s.in.s != nil {
+		return s.in.seek(s.in.at + int64(size))
+	}
+	s.in.skip(size)
+	return nil
+}
+
+// alike reports whether b starts with a header of the same stream as another.
+func alike(b, other []byte) bool {
+	return b[0] == 0xff && b[1]&0xf6 == 0xf0 && b[1]&8 == other[1]&8 && b[2]&0xfd == other[2]&0xfd && b[3]&0xc0 == other[3]&0xc0
+}
+
+// frame returns the size of the frame at the start of what is to be read, or 0
+// if there is none.
+func (s *adts) frame(b []byte) (int, error) {
+	if !alike(b, b) || s.first != nil && !alike(b, s.first) {
+		return 0, nil
+	}
+	h, err := aac.ParseADTS(b)
+	if err != nil || s.first != nil && h.Blocks != s.blocks {
+		return 0, nil
+	}
+	if s.first != nil {
+		b, err = s.in.br.Peek(h.FrameLength)
+		if err != nil && err != io.EOF {
+			return 0, err
+		}
+		if len(b) < h.FrameLength {
+			return 0, nil // cut off
+		}
+		return h.FrameLength, nil
+	}
+	// The first one is to be followed by another, or the end.
+	b, err = s.in.br.Peek(h.FrameLength + adtsHeader)
+	if err != nil && err != io.EOF {
+		return 0, err
+	}
+	if len(b) < h.FrameLength {
+		return 0, nil
+	}
+	if after := b[h.FrameLength:]; len(after) == adtsHeader && !alike(after, b) && string(after[:3]) != "TAG" {
+		return 0, nil
+	}
+	s.first = slices.Clone(b[:adtsHeader])
+	s.config, s.blocks = h.Config, h.Blocks
+	return h.FrameLength, nil
+}
+
+func (s *adts) next(ctx context.Context) ([]byte, error) {
+	if s.learnt && len(s.kept) > 0 {
+		b := s.kept[0]
+		s.kept = s.kept[1:]
+		return b, ctx.Err()
+	}
+	s.in.skip(s.size)
+	s.size = 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		b, err := s.in.br.Peek(adtsHeader)
+		if err != nil {
+			return nil, err
+		}
+		size, err := s.frame(b)
+		if err != nil {
+			return nil, err
+		}
+		if size > 0 {
+			if b, err = s.in.br.Peek(size); err != nil {
+				return nil, err
+			}
+			s.size = size
+			if s.in.s == nil && !s.learnt {
+				s.kept = append(s.kept, slices.Clone(b))
+			}
+			return b, nil
+		}
+		// Go on where a header may be.
+		b, _ = s.in.br.Peek(s.in.br.Buffered())
+		n := len(b)
+		if at := bytes.IndexByte(b[1:], 0xff); at >= 0 {
+			n = at + 1
+		}
+		s.in.skip(n)
+		if s.first == nil {
+			if s.junk += n; s.junk > maxJunk {
+				return nil, invalid("no AAC frames")
+			}
+		}
+	}
+}
+
+func (s *adts) seek(ctx context.Context, n int64) error {
+	if s.in.s == nil {
+		s.learnt = true // it only goes back to the start
+		return nil
+	}
+	s.size = 0
+	if err := s.in.jump(s.index[n/indexEvery]); err != nil {
+		return err
+	}
+	for range n % indexEvery {
+		if _, err := s.next(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *adts) count() int64 { return s.total }
+
+func (s *adts) decode(dec *aac.Decoder, dst []float32, unit []byte) ([]float32, error) {
+	return dec.DecodeADTS(dst, unit)
+}

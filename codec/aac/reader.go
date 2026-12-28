@@ -1,0 +1,297 @@
+// Package aac decodes AAC audio files that are ADTS streams (.aac). A Reader
+// implements ggau.Source, ggau.Seeker and ggau.Sized. It reads AAC-LC of
+// one or two channels.
+package aac
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+
+	"github.com/gen2brain/aac"
+
+	"github.com/ggstaxx/ggau"
+)
+
+var (
+	// ErrInvalid reports data that is not a usable AAC file.
+	ErrInvalid = errors.New("invalid AAC file")
+
+	// ErrUnsupported reports a valid file in a form this package does not
+	// handle, or a seek in a stream that cannot seek.
+	ErrUnsupported = ggau.ErrUnsupported
+)
+
+const (
+	// maxChannels is how many a file may have.
+	maxChannels = 2
+	// probed is how many units are decoded to learn the format. HE-AAC may
+	// tell that it is that only in the units, and not in each of them.
+	probed = 24
+	// preroll is how many units are decoded and left out before the target of
+	// a seek. Each overlaps with the one before.
+	preroll = 2
+)
+
+// Reader decodes an AAC file. It implements ggau.Source, ggau.Seeker and
+// ggau.Sized.
+type Reader struct {
+	units    *adts
+	seekable bool
+	config   aac.Config
+	dec      *aac.Decoder
+	format   ggau.Format
+	size     int64 // frames in a unit
+
+	end int64 // -1 if it is not known yet
+
+	at   int64     // where the next unit starts
+	from int64     // the next frame to return
+	pcm  []float32 // a decoded unit
+	out  []float32 // or silence in its place
+	rest []float32 // what of it is not returned yet
+
+	pos   int64
+	atEOF bool
+	err   error // sticky until a seek
+}
+
+var (
+	_ ggau.Source = (*Reader)(nil)
+	_ ggau.Seeker = (*Reader)(nil)
+	_ ggau.Sized  = (*Reader)(nil)
+)
+
+// NewReader reads the headers of an AAC file from r. Seeking works if r is a
+// usable io.Seeker. The Reader never closes r.
+func NewReader(r io.Reader) (*Reader, error) {
+	if r == nil {
+		return nil, invalid("nil reader")
+	}
+	ctx := context.Background()
+	in := newInput(r)
+	s, err := newADTS(ctx, in)
+	if err != nil {
+		return nil, classifyErr(err)
+	}
+	d := &Reader{units: s, seekable: in.s != nil, config: s.config, end: -1}
+	if err := d.probe(ctx); err != nil {
+		return nil, classifyErr(err)
+	}
+	if n := d.units.count(); n >= 0 {
+		d.end = n * d.size
+	}
+	return d, nil
+}
+
+// probe learns from the first units what they decode to.
+func (d *Reader) probe(ctx context.Context) error {
+	dec, err := aac.NewDecoder(d.config)
+	if err != nil {
+		return err
+	}
+	good := false
+	var last error
+	for range probed {
+		unit, err := d.units.next(ctx)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if unit == nil {
+			continue
+		}
+		err = safeCall(func() error {
+			d.pcm, err = d.units.decode(dec, d.pcm[:0], unit)
+			return err
+		})
+		if err != nil {
+			last = err
+			dec.Reset()
+			continue
+		}
+		good = true
+	}
+	if !good {
+		if last != nil {
+			return last
+		}
+		return invalid("no audio")
+	}
+	// A decoder that knows from the start gives the same for each unit.
+	d.config = dec.Config()
+	if d.dec, err = aac.NewDecoder(d.config); err != nil {
+		return err
+	}
+	c := d.dec.Config()
+	d.config = c
+	if c.Channels < 1 || c.Channels > maxChannels {
+		return unsupported("%d channels", c.Channels)
+	}
+	if c.SBR {
+		return unsupported("HE-AAC")
+	}
+	d.size = int64(c.FrameLength) * int64(d.units.blocks)
+	d.format = ggau.Format{SampleRate: c.SampleRate, Channels: c.Channels}
+	d.out = make([]float32, d.size*int64(d.format.Channels))
+	return d.units.seek(ctx, 0)
+}
+
+// Format implements ggau.Source.
+func (d *Reader) Format() ggau.Format { return d.format }
+
+// Frames implements ggau.Sized. It is unknown for a non-seekable stream until
+// the stream has ended.
+func (d *Reader) Frames() (n int64, known bool) { return max(0, d.end), d.end >= 0 }
+
+// CanSeek implements ggau.Seeker. It is true if the underlying reader can seek.
+func (d *Reader) CanSeek() bool { return d.seekable }
+
+// ReadFrames implements ggau.Source. ctx is checked between units. A unit that
+// cannot be decoded becomes silence.
+func (d *Reader) ReadFrames(ctx context.Context, dst []float32) (n int, err error) {
+	ch := d.format.Channels
+	dst = dst[:len(dst)/ch*ch]
+	for len(dst) > 0 {
+		if err := ctx.Err(); err != nil {
+			return n, err
+		}
+		if d.atEOF {
+			return n, io.EOF
+		}
+		if d.err != nil {
+			return n, d.err
+		}
+		if len(d.rest) == 0 {
+			if err := d.read(ctx); err == io.EOF {
+				d.end = d.pos
+				d.atEOF = true
+			} else if ctx.Err() != nil {
+				return n, ctx.Err()
+			} else if err != nil {
+				d.err = classifyErr(err)
+			}
+			continue
+		}
+		k := copy(dst, d.rest)
+		dst, d.rest = dst[k:], d.rest[k:]
+		n += k / ch
+		d.pos += int64(k / ch)
+	}
+	return n, nil
+}
+
+// read puts what is to be heard of the next unit in d.rest, which may be
+// nothing. The error is io.EOF at the end.
+func (d *Reader) read(ctx context.Context) error {
+	if d.end >= 0 && d.at >= d.end {
+		return io.EOF
+	}
+	unit, err := d.units.next(ctx)
+	if err != nil {
+		return err
+	}
+	channels := d.config.Channels
+	want := int(d.size) * channels
+	if unit != nil {
+		err = safeCall(func() error {
+			d.pcm, err = d.units.decode(d.dec, d.pcm[:0], unit)
+			return err
+		})
+	}
+	ch := d.format.Channels
+	if unit == nil || err != nil || len(d.pcm) != want || d.dec.Config().Channels != channels {
+		clear(d.out)
+		// What the decoder remembers does not belong to what comes next, and
+		// it may have taken over another form.
+		if d.dec.Config() == d.config {
+			d.dec.Reset()
+		} else if d.dec, err = aac.NewDecoder(d.config); err != nil {
+			return err
+		}
+	} else {
+		copy(d.out, d.pcm)
+	}
+	for i, v := range d.out {
+		if v-v != 0 {
+			d.out[i] = 0
+		}
+	}
+
+	start := d.at
+	d.at += d.size
+	from, to := max(d.from, start), d.at
+	if d.end >= 0 {
+		to = min(to, d.end)
+	}
+	if from >= to {
+		return nil
+	}
+	d.from = to
+	d.rest = d.out[int(from-start)*ch : int(to-start)*ch]
+	return nil
+}
+
+// SeekFrame implements ggau.Seeker. A frame past the end moves to the end. It
+// fails with ErrUnsupported if the underlying reader cannot seek.
+func (d *Reader) SeekFrame(ctx context.Context, target int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !d.CanSeek() {
+		return unsupported("seek in a stream")
+	}
+	if target < 0 {
+		return errors.New("aac: seek to a negative frame")
+	}
+	d.err = nil
+	d.rest = nil
+	if frames, _ := d.Frames(); target >= frames {
+		d.pos = frames
+		d.atEOF = true
+		return nil
+	}
+	d.atEOF = false
+	unit := max(0, target/d.size-preroll)
+	if err := d.units.seek(ctx, unit); err != nil {
+		if ctx.Err() != nil {
+			d.err = ctx.Err()
+			return d.err
+		}
+		d.err = classifyErr(err)
+		return d.err
+	}
+	d.dec.Reset()
+	d.at, d.from, d.pos = unit*d.size, target, target
+	return nil
+}
+
+func invalid(format string, args ...any) error {
+	return fmt.Errorf("aac: %w: %s", ErrInvalid, fmt.Sprintf(format, args...))
+}
+
+func unsupported(format string, args ...any) error {
+	return fmt.Errorf("aac: %s: %w", fmt.Sprintf(format, args...), ErrUnsupported)
+}
+
+func classifyErr(err error) error {
+	switch {
+	case errors.Is(err, ErrInvalid), errors.Is(err, ErrUnsupported):
+		return err
+	case errors.Is(err, aac.ErrUnsupported):
+		return fmt.Errorf("aac: %w: %w", ErrUnsupported, err)
+	}
+	return fmt.Errorf("aac: %w: %w", ErrInvalid, err)
+}
+
+func safeCall(fn func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = invalid("decoder panic: %v", r)
+		}
+	}()
+	return fn()
+}

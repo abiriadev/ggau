@@ -1,0 +1,367 @@
+package aac_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"math"
+	"os"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/ironpark/homun"
+	"github.com/ironpark/homun/gen"
+
+	"github.com/ggstaxx/ggau"
+	"github.com/ggstaxx/ggau/codec/aac"
+	"github.com/ggstaxx/ggau/ggautest"
+)
+
+func load(t testing.TB, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile("testdata/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func open(t testing.TB, r io.Reader) *aac.Reader {
+	t.Helper()
+	d, err := aac.NewReader(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func stream(data []byte) io.Reader { return struct{ io.Reader }{bytes.NewReader(data)} }
+
+func readAll(t testing.TB, r *aac.Reader, chunkFrames int) []float32 {
+	t.Helper()
+	ch := r.Format().Channels
+	buf := make([]float32, chunkFrames*ch)
+	var out []float32
+	for {
+		n, err := r.ReadFrames(context.Background(), buf)
+		out = append(out, buf[:n*ch]...)
+		if err == io.EOF {
+			return out
+		}
+		if err != nil {
+			t.Fatalf("ReadFrames: %v", err)
+		}
+	}
+}
+
+// apart is how far two stretches of audio are from each other at most.
+func apart(a, b []float32) (worst float64) {
+	if len(a) != len(b) {
+		return math.Inf(1)
+	}
+	for i := range a {
+		worst = max(worst, math.Abs(float64(a[i]-b[i])))
+	}
+	return worst
+}
+
+// repeat makes a longer ADTS stream, whose parts overlap where they meet.
+func repeat(data []byte, n int) []byte { return bytes.Repeat(data, n) }
+
+func TestReader(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		data   []byte
+		format ggau.Format
+		frames int
+		hz     []float64 // tones it has, if that is known
+		delay  int       // before them
+	}{
+		{"stereo.aac", load(t, "stereo.aac"), ggau.Format{SampleRate: 44100, Channels: 2}, 55296, []float64{440, 660}, 1024},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := open(t, bytes.NewReader(tc.data))
+			if r.Format() != tc.format {
+				t.Fatalf("format %v, want %v", r.Format(), tc.format)
+			}
+			if n, known := r.Frames(); n != int64(tc.frames) || !known {
+				t.Errorf("Frames: %d, %v, want %d", n, known, tc.frames)
+			}
+			ch := tc.format.Channels
+			full := readAll(t, r, 4096)
+			if len(full) != tc.frames*ch {
+				t.Fatalf("%d frames, want %d", len(full)/ch, tc.frames)
+			}
+			if len(tc.hz) > 0 {
+				// The encoder has no past at the start and no future at the end.
+				const from, to = 2048, 50000
+				var sum float64
+				for i, v := range full[(from+tc.delay)*ch : (to+tc.delay)*ch] {
+					at := float64(from+i/ch) / float64(tc.format.SampleRate)
+					d := float64(v) - 0.5*math.Sin(2*math.Pi*tc.hz[i%ch]*at)
+					sum += d * d
+				}
+				if rms := math.Sqrt(sum / float64((to-from)*ch)); rms > 0.02 {
+					t.Errorf("%.3f from the tones", rms)
+				}
+			}
+			// Sizes of reads and the kind of reader make no difference.
+			if got := readAll(t, open(t, bytes.NewReader(tc.data)), 77); apart(got, full) != 0 {
+				t.Error("small reads differ")
+			}
+			if tc.name[len(tc.name)-3:] == "aac" {
+				s := open(t, stream(tc.data))
+				if _, known := s.Frames(); known || s.CanSeek() {
+					t.Error("a stream knows its length or seeks")
+				}
+				if got := readAll(t, s, 4096); apart(got, full) != 0 {
+					t.Error("a stream differs")
+				}
+				if n, known := s.Frames(); n != int64(tc.frames) || !known {
+					t.Errorf("Frames after the end of a stream: %d, %v", n, known)
+				}
+				if err := s.SeekFrame(context.Background(), 0); !errors.Is(err, aac.ErrUnsupported) {
+					t.Errorf("seek in a stream: %v", err)
+				}
+			}
+			for _, to := range []int{0, 1, 1023, 1024, 5000, tc.frames / 2, tc.frames - 1, tc.frames, tc.frames + 9} {
+				if err := r.SeekFrame(context.Background(), int64(to)); err != nil {
+					t.Fatal(err)
+				}
+				if d := apart(readAll(t, r, 1000), full[min(to, tc.frames)*ch:]); d != 0 {
+					t.Errorf("%v off after a seek to %d", d, to)
+				}
+			}
+		})
+	}
+}
+
+// frames splits an ADTS stream.
+func frames(data []byte) (out [][]byte) {
+	for len(data) >= 7 {
+		n := int(data[3]&3)<<11 | int(data[4])<<3 | int(data[5])>>5
+		out = append(out, data[:n:n])
+		data = data[n:]
+	}
+	return out
+}
+
+func TestDamage(t *testing.T) {
+	all := frames(load(t, "stereo.aac"))
+	full := readAll(t, open(t, bytes.NewReader(slices.Concat(all...))), 4096)
+	junk := bytes.Repeat([]byte{0xff, 0xf1, 0}, 500)
+	tag := append([]byte("ID3\x04\x00\x00\x00\x00\x01\x00"), make([]byte, 128)...)
+	for name, tc := range map[string]struct {
+		data []byte
+		want []float32
+	}{
+		"junk between":   {slices.Concat(slices.Concat(all[:20]...), junk, slices.Concat(all[20:]...)), full},
+		"junk before":    {slices.Concat(junk, slices.Concat(all...)), full},
+		"tags":           {slices.Concat(tag, slices.Concat(all...), []byte("TAG"), make([]byte, 125)), full},
+		"half a frame":   {slices.Concat(slices.Concat(all[:20]...), all[20][:9]), full[:2*20*1024]},
+		"only one frame": {all[0], full[:2*1024]},
+	} {
+		for _, src := range []io.Reader{bytes.NewReader(tc.data), stream(tc.data)} {
+			if got := readAll(t, open(t, src), 4096); apart(got, tc.want) != 0 {
+				t.Errorf("%s: %d frames, want %d", name, len(got)/2, len(tc.want)/2)
+			}
+		}
+	}
+}
+
+// endless is data that goes on with junk, and cancels after some reads of it.
+type endless struct {
+	data   io.Reader
+	reads  int
+	cancel func()
+}
+
+func (e *endless) Read(p []byte) (int, error) {
+	if n, err := e.data.Read(p); n > 0 || err != io.EOF {
+		return n, nil
+	}
+	if e.reads++; e.reads == 10 {
+		e.cancel()
+	}
+	if e.reads > 1000 {
+		return 0, io.EOF
+	}
+	clear(p)
+	return len(p), nil
+}
+
+func TestCancelInJunk(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	data := repeat(load(t, "stereo.aac"), 4)
+	e := &endless{data: bytes.NewReader(data), cancel: cancel}
+	r := open(t, e)
+	buf := make([]float32, 8192)
+	var err error
+	for err == nil {
+		_, err = r.ReadFrames(ctx, buf)
+	}
+	if !errors.Is(err, context.Canceled) || e.reads > 20 {
+		t.Errorf("%v after %d reads", err, e.reads)
+	}
+	// It goes on where it was.
+	for err = nil; err == nil; {
+		_, err = r.ReadFrames(context.Background(), buf)
+	}
+	if n, _ := r.Frames(); err != io.EOF || n != 4*55296 {
+		t.Errorf("%v after the cancel, %d frames", err, n)
+	}
+}
+
+// flaky fails to seek while broken.
+type flaky struct {
+	*bytes.Reader
+	broken bool
+}
+
+func (f *flaky) Seek(offset int64, whence int) (int64, error) {
+	if f.broken {
+		return 0, errors.New("broken")
+	}
+	return f.Reader.Seek(offset, whence)
+}
+
+func TestFailedSeek(t *testing.T) {
+	// Longer than what is buffered.
+	f := &flaky{Reader: bytes.NewReader(repeat(load(t, "stereo.aac"), 12))}
+	r := open(t, f)
+	total := len(readAll(t, r, 512)) / 2
+	f.broken = true
+	err := r.SeekFrame(context.Background(), 1000)
+	if err == nil {
+		t.Fatal("the seek succeeded")
+	}
+	if _, err := r.ReadFrames(context.Background(), make([]float32, 16)); err == nil || err == io.EOF {
+		t.Errorf("ReadFrames after a failed seek: %v", err)
+	}
+	f.broken = false
+	if err := r.SeekFrame(context.Background(), 1000); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(readAll(t, r, 512)) / 2; got != total-1000 {
+		t.Errorf("%d frames after another seek", got)
+	}
+}
+
+func TestErrors(t *testing.T) {
+	data := load(t, "stereo.aac")
+	for name, tc := range map[string]struct {
+		r    io.Reader
+		want error
+	}{
+		"nil":          {nil, aac.ErrInvalid},
+		"empty":        {bytes.NewReader(nil), aac.ErrInvalid},
+		"text":         {bytes.NewReader([]byte("this is not an AAC file at all")), aac.ErrInvalid},
+		"half a frame": {bytes.NewReader(data[:20]), aac.ErrInvalid},
+	} {
+		start := time.Now()
+		if _, err := aac.NewReader(tc.r); !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", name, err, tc.want)
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("%s: took %v", name, d)
+		}
+	}
+	r := open(t, bytes.NewReader(data))
+	if err := r.SeekFrame(context.Background(), -1); err == nil {
+		t.Error("a negative seek succeeded")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := r.SeekFrame(ctx, 0); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled SeekFrame: %v", err)
+	}
+	if _, err := r.ReadFrames(ctx, make([]float32, 16)); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled ReadFrames: %v", err)
+	}
+	if n, err := r.ReadFrames(context.Background(), make([]float32, 16)); n != 8 || err != nil {
+		t.Errorf("ReadFrames after a cancel: %d, %v", n, err)
+	}
+}
+
+func TestPlays(t *testing.T) {
+	data := load(t, "stereo.aac")
+	clip, err := ggau.Decode(context.Background(), open(t, bytes.NewReader(data)))
+	if err != nil || clip.Frames() != 60187 { // at 48 kHz
+		t.Fatalf("Decode: %d frames, %v", clip.Frames(), err)
+	}
+	w := ggautest.NewWorld()
+	eng := w.Engine(ggau.Config{})
+	defer eng.Close()
+	p := eng.NewPlayer(open(t, bytes.NewReader(data)), ggau.WithLoop(true))
+	defer p.Close()
+	p.Play()
+	w.AdvanceFrames(100000)
+	if p.State() != ggau.Playing {
+		t.Errorf("state %v, %v", p.State(), p.Err())
+	}
+}
+
+// Whatever a file holds, reading it ends, samples are finite, and it is as
+// long as it says.
+func TestHomunAACTamper(t *testing.T) {
+	names := []string{"stereo.aac"}
+	files := make([][]byte, len(names))
+	for i, name := range names {
+		files[i] = load(t, name)
+	}
+	homun.Check(t, func(t *homun.T) {
+		data := slices.Clone(files[t.Draw("file", gen.IntRange(0, len(files)-1))])
+		for range t.Draw("changes", gen.IntRange(1, 6)) {
+			data[t.Draw("at", gen.IntRange(0, len(data)-1))] = byte(t.Draw("value", gen.IntRange(0, 255)))
+		}
+		if t.Draw("cut", gen.Bool()) {
+			data = data[:t.Draw("size", gen.IntRange(0, len(data)))]
+		}
+		for _, src := range []io.Reader{bytes.NewReader(data), stream(data)} {
+			r, err := aac.NewReader(src)
+			if err != nil {
+				continue
+			}
+			ch := r.Format().Channels
+			buf := make([]float32, 4096*ch)
+			read := func() (total int64) {
+				for range 50_000 {
+					n, err := r.ReadFrames(context.Background(), buf)
+					total += int64(n)
+					for _, v := range buf[:n*ch] {
+						t.Always("finite", v-v == 0)
+					}
+					if err != nil {
+						t.Always("ends well", err == io.EOF)
+						return total
+					}
+				}
+				t.Always("ends", false)
+				return total
+			}
+			if r.CanSeek() {
+				n, _ := r.Frames()
+				if err := r.SeekFrame(context.Background(), n/2); err == nil {
+					t.Always("is as long after a seek", read() == n-n/2)
+				}
+				_ = r.SeekFrame(context.Background(), 0)
+				t.Always("is as long as it says", read() == n)
+			} else {
+				read()
+			}
+		}
+	}, homun.WithChecks(100))
+}
+
+func BenchmarkReader(b *testing.B) {
+	for _, name := range []string{"stereo.aac"} {
+		b.Run(name, func(b *testing.B) {
+			data := load(b, name)
+			for b.Loop() {
+				readAll(b, open(b, bytes.NewReader(data)), 4096)
+			}
+		})
+	}
+}
