@@ -11,11 +11,15 @@ import (
 
 const (
 	adtsHeader = 7
-	// maxJunk is how much may come before the first frame, besides a tag.
+	// maxJunk is how much other data is passed over to find the first frame,
+	// besides a tag, and those of a stream that are read to learn the format.
 	maxJunk = 1 << 20
 	// indexEvery is how many frames there are for each one in the index.
 	indexEvery = 32
 )
+
+// errJunk reports more than maxJunk.
+var errJunk = invalid("no AAC frames")
 
 // adts reads the frames of an ADTS stream. Whether a frame starts at some
 // place depends only on what is there, so that reading from any frame gives
@@ -26,7 +30,7 @@ type adts struct {
 	blocks int     // units in a frame
 	first  []byte  // the header of the first frame
 	size   int     // of the frame returned last, which is still to be skipped
-	junk   int     // how much came before the first frame
+	junk   int     // how much other data came while maxJunk held
 	index  []int64 // the offset of every so many frames
 	total  int64   // -1 if unknown
 
@@ -43,7 +47,7 @@ func newADTS(ctx context.Context, in *input) (*adts, error) {
 	}
 	_, err := s.next(ctx)
 	if err == io.EOF {
-		return nil, invalid("no AAC frames")
+		return nil, errJunk
 	}
 	if err != nil {
 		return nil, err
@@ -56,7 +60,9 @@ func newADTS(ctx context.Context, in *input) (*adts, error) {
 		if n%indexEvery == 0 {
 			s.index = append(s.index, in.at)
 		}
-		s.total = n + 1
+		if s.total = n + 1; s.total*int64(s.blocks) > maxUnits {
+			return nil, unsupported("more than %d access units", maxUnits)
+		}
 		_, err = s.next(ctx)
 	}
 	if err != io.EOF {
@@ -172,9 +178,10 @@ func (s *adts) next(ctx context.Context) ([]byte, error) {
 		if err := s.in.skip(n); err != nil {
 			return nil, err
 		}
-		if s.first == nil {
+		// NewReader cannot be canceled, and a stream may have no end.
+		if s.first == nil || s.in.s == nil && !s.learnt {
 			if s.junk += n; s.junk > maxJunk {
-				return nil, invalid("no AAC frames")
+				return nil, errJunk
 			}
 		}
 	}
