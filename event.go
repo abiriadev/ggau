@@ -181,3 +181,47 @@ func (q *events) close() {
 	}
 	q.subs, q.closed = nil, true
 }
+
+// orderedQueue delivers values to handle one at a time in order, keeping no
+// goroutine while empty.
+type orderedQueue[T any] struct {
+	mu      sync.Mutex
+	handle  func(T)
+	queue   []T
+	running bool
+}
+
+func (q *orderedQueue[T]) push(v T) {
+	q.mu.Lock()
+	q.queue = append(q.queue, v)
+	if !q.running {
+		q.running = true
+		go q.run()
+	}
+	q.mu.Unlock()
+}
+
+func (q *orderedQueue[T]) run() {
+	for {
+		q.mu.Lock()
+		if len(q.queue) == 0 {
+			if cap(q.queue) > 64 {
+				q.queue = nil
+			} else {
+				q.queue = q.queue[:0]
+			}
+			q.running = false
+			q.mu.Unlock()
+			return
+		}
+		v := q.queue[0]
+		var zero T
+		q.queue[0] = zero
+		q.queue = q.queue[1:]
+		if len(q.queue) == 0 && cap(q.queue) <= 64 {
+			q.queue = q.queue[:0]
+		}
+		q.mu.Unlock()
+		q.handle(v)
+	}
+}

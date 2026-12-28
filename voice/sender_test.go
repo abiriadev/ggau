@@ -379,6 +379,54 @@ func TestAllocations(t *testing.T) {
 	}
 }
 
+func TestSenderStatsAndReceiverReset(t *testing.T) {
+	var sent []Packet
+	s := NewSender(SenderConfig{}, func(p Packet) {
+		p.Payload = slices.Clone(p.Payload)
+		sent = append(sent, p)
+	})
+	if err := s.Start(ggau.Format{SampleRate: sampleRate, Channels: 1}); err != nil {
+		t.Fatal(err)
+	}
+	in := speech(2 * frameSize)
+	if err := s.WriteBlock(ggau.Block{Samples: in[:frameSize], Frame: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteBlock(ggau.Block{Samples: in[frameSize:], Frame: frameSize + 480, Gap: 480}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st := s.Stats()
+	if st.Packets != int64(len(sent)) || st.Packets < 2 || st.Bytes == 0 || st.Frames != 2*frameSize || st.Gaps != 480 {
+		t.Fatalf("unexpected sender stats: %+v (sent=%d)", st, len(sent))
+	}
+
+	r := NewReceiver(ReceiverConfig{})
+	dst := make([]float32, frameSize)
+	for i, p := range sent {
+		r.Push(p, time.Unix(0, int64(i)*20e6))
+	}
+	if _, err := r.ReadFrames(t.Context(), dst); err != nil {
+		t.Fatal(err)
+	}
+	if r.Stats().Received != int64(len(sent)) {
+		t.Fatalf("before reset: %+v", r.Stats())
+	}
+	r.Reset()
+	if got := r.Stats(); got != (Stats{}) {
+		t.Fatalf("after reset: %+v", got)
+	}
+	r.Push(sent[0], time.Unix(100, 0))
+	if _, err := r.ReadFrames(t.Context(), dst); err != nil {
+		t.Fatal(err)
+	}
+	if r.Stats().Received != 1 {
+		t.Fatalf("after reuse: %+v", r.Stats())
+	}
+}
+
 func BenchmarkSender(b *testing.B) {
 	s := NewSender(SenderConfig{}, func(Packet) {})
 	if err := s.Start(ggau.Format{SampleRate: 48000, Channels: 1}); err != nil {

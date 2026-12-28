@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"sync/atomic"
 	"time"
 
 	"github.com/ironpark/ggau"
@@ -20,6 +21,14 @@ type SenderConfig struct {
 
 // edge is the length of the ramps around lost audio, which avoid clicks.
 const edge = ms * 5 / 2
+
+// SenderStats describes a [Sender] so far.
+type SenderStats struct {
+	Packets int64 // Opus packets emitted
+	Bytes   int64 // encoded payload bytes emitted
+	Frames  int64 // input frames processed
+	Gaps    int64 // input frames lost
+}
 
 // Sender encodes captured audio. It implements [ggau.Sink].
 type Sender struct {
@@ -45,6 +54,21 @@ type Sender struct {
 
 	mono [1024]float32
 	out  [1500]byte
+
+	statPackets atomic.Int64
+	statBytes   atomic.Int64
+	statFrames  atomic.Int64
+	statGaps    atomic.Int64
+}
+
+// Stats returns the current statistics. It may be called from any goroutine.
+func (s *Sender) Stats() SenderStats {
+	return SenderStats{
+		Packets: s.statPackets.Load(),
+		Bytes:   s.statBytes.Load(),
+		Frames:  s.statFrames.Load(),
+		Gaps:    s.statGaps.Load(),
+	}
 }
 
 var _ ggau.Sink = (*Sender)(nil)
@@ -90,6 +114,9 @@ func (s *Sender) WriteBlock(b ggau.Block) error {
 	}
 	n := int64(len(b.Samples) / s.in.Channels)
 	if lost := s.lost(b); lost > 0 || s.started && b.Epoch != s.epoch {
+		if lost > 0 {
+			s.statGaps.Add(lost)
+		}
 		if err := s.skip(lost); err != nil {
 			return err
 		}
@@ -100,6 +127,7 @@ func (s *Sender) WriteBlock(b ggau.Block) error {
 		s.end = b.Time.Add(time.Duration(n) * time.Second / time.Duration(s.in.SampleRate))
 	}
 	s.frames += n
+	s.statFrames.Add(n)
 	for src := b.Samples; len(src) >= s.in.Channels; {
 		mono, used := s.downmix(src)
 		src = src[used:]
@@ -219,6 +247,8 @@ func (s *Sender) emit() error {
 	s.seq++
 	s.pos += frameSize
 	s.n = 0
+	s.statPackets.Add(1)
+	s.statBytes.Add(int64(n))
 	s.send(p)
 	return nil
 }

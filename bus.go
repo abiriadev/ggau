@@ -17,7 +17,8 @@ type Bus struct {
 	strips []*strip // one for each mixer that uses the bus
 }
 
-func newBus(name string) *Bus {
+// NewBus returns a bus to put players on.
+func NewBus(name string) *Bus {
 	b := &Bus{name: name}
 	b.fade.Store(newFade(1))
 	return b
@@ -26,8 +27,8 @@ func newBus(name string) *Bus {
 // Name is the name given to NewBus.
 func (b *Bus) Name() string { return b.name }
 
-// Volume is the volume the bus has or is fading to.
-func (b *Bus) Volume() float64 { return b.fade.Load().to }
+// Volume is the volume the bus has or is fading to, ignoring Muted.
+func (b *Bus) Volume() float64 { return b.fade.Load().vol }
 
 // SetVolume changes the volume of all players on the bus. 1 is unchanged.
 func (b *Bus) SetVolume(v float64) { b.FadeTo(v, 0) }
@@ -45,6 +46,16 @@ func (b *Bus) FadeTo(v float64, d time.Duration) {
 		d = 0
 	}
 	b.fade.Store(b.fade.Load().then(v, d))
+}
+
+// Muted reports whether the bus is muted.
+func (b *Bus) Muted() bool { return b.fade.Load().muted }
+
+// SetMuted silences or restores the bus with a short ramp, keeping Volume.
+func (b *Bus) SetMuted(m bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.fade.Store(b.fade.Load().mute(m))
 }
 
 // Level is the loudness of the bus after its volume.

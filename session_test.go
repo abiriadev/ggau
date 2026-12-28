@@ -443,3 +443,47 @@ func TestSessionRecorderStops(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSessionSetDevices(t *testing.T) {
+	w := ggautest.NewWorld()
+	w.AddMicrophone("usb-mic")
+	w.AddSpeaker("usb-spk")
+	log := newEventLog()
+	eng := log.of(w.Engine(ggau.Config{}))
+	defer eng.Close()
+
+	call := session(t, eng, ggau.SessionConfig{})
+	defer call.Close()
+	if call.Input() != "" || call.Output() != "" {
+		t.Fatalf("initial devices %q %q", call.Input(), call.Output())
+	}
+
+	call.SetDevices("usb-mic", "usb-spk")
+	if call.Input() != "usb-mic" || call.Output() != "usb-spk" {
+		t.Fatalf("devices after SetDevices %q %q", call.Input(), call.Output())
+	}
+	if e := want[ggau.StreamReopened](t, log); e.Origin != call {
+		t.Fatalf("%+v", e)
+	}
+	if !w.Microphone("usb-mic").Running() || !w.Speaker("usb-spk").Running() {
+		t.Fatal("session did not move to new devices")
+	}
+
+	call.SetInput("")
+	if call.Input() != "" || call.Output() != "usb-spk" {
+		t.Fatalf("after SetInput %q %q", call.Input(), call.Output())
+	}
+	want[ggau.StreamReopened](t, log)
+	if !w.Microphone("microphone").Running() || !w.Speaker("usb-spk").Running() {
+		t.Fatal("session did not move input")
+	}
+
+	call.SetOutput("")
+	if call.Input() != "" || call.Output() != "" {
+		t.Fatalf("after SetOutput %q %q", call.Input(), call.Output())
+	}
+	want[ggau.StreamReopened](t, log)
+	if !w.Speaker("speaker").Running() {
+		t.Fatal("session did not move output")
+	}
+}

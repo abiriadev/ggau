@@ -28,6 +28,9 @@ type mixer struct {
 	starts  atomic.Uint64 // grows when a device starts
 	mixed   atomic.Int64  // frames
 	quantum atomic.Int64  // frames asked for at once
+	fade    atomic.Pointer[fade]
+	busy    atomic.Bool // something was heard in the last chunk
+	gain    ramp        // mixing side master gain
 	level   meter
 
 	voice, bus [chunk * 2]float32
@@ -48,6 +51,9 @@ func newMixer(sync bool) *mixer {
 		m.gate = newGate()
 	}
 	m.strips.Store(&[]*strip{newStrip(nil)})
+	f := newFade(1)
+	m.fade.Store(f)
+	m.gain.settle(f)
 	return m
 }
 
@@ -146,6 +152,25 @@ func (m *mixer) close(why error) {
 	}
 }
 
+func (m *mixer) volume() float64 { return m.fade.Load().vol }
+
+func (m *mixer) muted() bool { return m.fade.Load().muted }
+
+func (m *mixer) fadeTo(v float64, d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.busy.Load() {
+		d = 0
+	}
+	m.fade.Store(m.fade.Load().then(v, d))
+}
+
+func (m *mixer) setMuted(muted bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.fade.Store(m.fade.Load().mute(muted))
+}
+
 // flow says whether a device consumes audio. No mix call runs during it.
 func (m *mixer) flow(on bool) {
 	if on {
@@ -153,6 +178,7 @@ func (m *mixer) flow(on bool) {
 	}
 	m.flowing.Store(on)
 	if !on {
+		m.busy.Store(false)
 		m.level.clear()
 		for _, s := range *m.strips.Load() {
 			s.level.clear()
@@ -261,6 +287,7 @@ func (m *mixer) mix(dst []float32) {
 func (m *mixer) mixChunk(dst []float32) {
 	at := m.mixed.Load()
 	clear(dst)
+	anyHeard := false
 	for _, s := range *m.strips.Load() {
 		out := dst
 		if s.bus != nil {
@@ -273,8 +300,24 @@ func (m *mixer) mixChunk(dst []float32) {
 				busy = true
 			}
 		}
+		if busy {
+			anyHeard = true
+		}
 		if s.bus != nil {
 			s.output(dst, out, busy)
+		}
+	}
+	m.gain.follow(m.fade.Load(), !m.busy.Load())
+	m.busy.Store(anyHeard)
+	if m.gain.left > 0 {
+		for i := 0; i < len(dst); i += 2 {
+			g := m.gain.next()
+			dst[i] *= g
+			dst[i+1] *= g
+		}
+	} else if g := float32(m.gain.cur); g != 1 {
+		for i, v := range dst {
+			dst[i] = v * g
 		}
 	}
 	for i, v := range dst {

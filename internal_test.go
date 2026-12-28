@@ -51,7 +51,7 @@ func TestUnusedEngineOpensNothing(t *testing.T) {
 		return nil, ErrUnsupported
 	})
 	e.out = newOutput(e)
-	e.NewBus("bus")
+	NewBus("bus")
 	e.NewPlayer(&clipSource{clip: &Clip{channels: 1}})
 	e.Close()
 	if _, err := e.Devices(t.Context(), Output); err != ErrClosed {
@@ -64,7 +64,7 @@ func TestUnusedEngineOpensNothing(t *testing.T) {
 func TestCallbacksDoNotAllocate(t *testing.T) {
 	e := New(Config{})
 	c, _ := NewClip(make([]float32, 100*rate), Format{SampleRate: rate, Channels: 1})
-	bus := e.NewBus("bus")
+	bus := NewBus("bus")
 
 	m := e.out.mixer
 	m.kick = func() {} // no device
@@ -115,18 +115,18 @@ func TestCallbacksDoNotAllocate(t *testing.T) {
 
 func TestMarks(t *testing.T) {
 	var q marks
-	if _, ok := q.find(0, 0); ok {
+	if _, _, ok := q.find(0, 0); ok {
 		t.Fatal("found nothing")
 	}
 	for i := range int64(100) {
-		q.add(i*10, i*10, 1, i%2 == 0) // moves for 10, then stands and skips 10
+		q.add(i*10, i*10, 1, 0, i%2 == 0) // moves for 10, then stands and skips 10
 	}
 	for _, c := range []struct{ now, pos int64 }{{985, 985}, {995, 990}, {2000, 990}, {0, 690}} {
-		if pos, ok := q.find(c.now, 1); !ok || pos < c.pos-10 || pos > c.pos {
+		if pos, _, ok := q.find(c.now, 1); !ok || pos < c.pos-10 || pos > c.pos {
 			t.Errorf("at %d: %d %v, want %d", c.now, pos, ok, c.pos)
 		}
 	}
-	if _, ok := q.find(5000, 2); ok {
+	if _, _, ok := q.find(5000, 2); ok {
 		t.Fatal("found a generation that was not heard")
 	}
 }
@@ -158,7 +158,7 @@ func TestBusesAreForgotten(t *testing.T) {
 	for i := range one {
 		one[i] = 0.5
 	}
-	bus := e.NewBus("bus")
+	bus := NewBus("bus")
 	out := make([]float32, 2*480)
 	play := func(b *Bus) {
 		e.Play(c, OnBus(b))
@@ -172,7 +172,7 @@ func TestBusesAreForgotten(t *testing.T) {
 		m.tick()
 	}
 	for range 100 {
-		play(e.NewBus("scene"))
+		play(NewBus("scene"))
 	}
 	play(bus)
 	bus.FadeTo(0.5, time.Minute)

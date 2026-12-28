@@ -139,6 +139,9 @@ func (r *Resampler) Reset() {
 	}
 }
 
+// ResetDrift clears both the current and target clock drift immediately.
+func (r *Resampler) ResetDrift() { r.drift, r.target = 0, 0 }
+
 // room makes space for k more frames, dropping those the filter has passed.
 func (r *Resampler) room(k int) {
 	if r.n+k <= len(r.buf[0]) {

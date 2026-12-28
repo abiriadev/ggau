@@ -613,7 +613,7 @@ func TestNotANumber(t *testing.T) {
 	defer eng.Close()
 	eng.NewPlayer(endless(0.5)).Play()
 	inf := float32(math.Inf(1))
-	bus := eng.NewBus("bus")
+	bus := ggau.NewBus("bus")
 	bus.SetVolume(math.Inf(1))
 	for _, v := range []float32{float32(math.NaN()), inf, -inf, math.MaxFloat32} {
 		eng.NewPlayer(endless(v), ggau.OnBus(bus)).Play()

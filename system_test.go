@@ -28,8 +28,8 @@ func TestSystemOutput(t *testing.T) {
 		p.Play()
 		for range 5 {
 			time.Sleep(200 * ms)
-			pos, ok := p.Position()
-			t.Logf("after %v: position %v, known %v", time.Since(begin).Round(ms), pos.Round(ms), ok)
+			pos := p.Position()
+			t.Logf("after %v: position %v", time.Since(begin).Round(ms), pos.Round(ms))
 		}
 		p.Seek(1500 * ms)
 		select {

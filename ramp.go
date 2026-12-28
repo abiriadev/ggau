@@ -11,19 +11,57 @@ const rampFrames = 240
 // fade is a volume change on its way to the audio side. It is immutable.
 type fade struct {
 	seq      uint64
-	from, to float64 // from is the previous fade's target
+	vol      float64 // unmuted target volume
+	muted    bool
+	from, to float64 // effective endpoints; to is 0 while muted
 	frames   int
 	jump     bool // no ramp is needed if nothing is heard
 }
 
-func newFade(volume float64) *fade { return &fade{seq: 1, from: volume, to: volume, jump: true} }
+func newFade(volume float64) *fade {
+	v := cleanVolume(volume)
+	return &fade{seq: 1, vol: v, from: v, to: v, jump: true}
+}
+
+func (f *fade) withVolume(volume float64) *fade {
+	v := cleanVolume(volume)
+	to := v
+	if f.muted {
+		to = 0
+	}
+	return &fade{seq: f.seq, vol: v, muted: f.muted, from: to, to: to, jump: true}
+}
+
+func (f *fade) withMuted(muted bool) *fade {
+	to := f.vol
+	if muted {
+		to = 0
+	}
+	return &fade{seq: f.seq, vol: f.vol, muted: muted, from: to, to: to, jump: true}
+}
 
 func (f *fade) then(volume float64, d time.Duration) *fade {
-	n := &fade{seq: f.seq + 1, from: f.to, to: cleanVolume(volume), frames: int(toFrames(d))}
+	v := cleanVolume(volume)
+	to := v
+	if f.muted {
+		to = 0
+	}
+	n := &fade{seq: f.seq + 1, vol: v, muted: f.muted, from: f.to, to: to, frames: int(toFrames(d))}
 	if n.frames < rampFrames {
 		n.frames, n.jump = rampFrames, true
 	}
 	return n
+}
+
+func (f *fade) mute(muted bool) *fade {
+	if f.muted == muted {
+		return f
+	}
+	to := f.vol
+	if muted {
+		to = 0
+	}
+	return &fade{seq: f.seq + 1, vol: f.vol, muted: muted, from: f.to, to: to, frames: rampFrames, jump: true}
 }
 
 func cleanVolume(v float64) float64 {

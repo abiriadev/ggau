@@ -19,7 +19,7 @@ func TestEverythingAtOnce(t *testing.T) {
 	w.AddMicrophone("m2")
 	eng := w.AsyncEngine(ggau.Config{})
 	eng.Subscribe(func(ggau.Event) { eng.Level() })
-	bus := eng.NewBus("bus")
+	bus := ggau.NewBus("bus")
 	shot := clip(t, constant(0.1, 3000), stereo)
 	music := clip(t, constant(0.1, 3*rate), mono)
 	call, err := eng.OpenSession(ctx, ggau.SessionConfig{})

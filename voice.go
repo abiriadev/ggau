@@ -9,10 +9,13 @@ import (
 // segment is the audio of a player from one seek to the next, in 48 kHz frames.
 type segment struct {
 	gen   uint64
+	loop  uint64    // iteration within gen, when looping
 	start int64     // position in the source
 	ring  *mix.Ring // stereo, filled by the player's goroutine
 	clip  *Clip     // instead of ring
 	ready int       // frames wanted before sound starts
+	next  atomic.Pointer[segment]
+	done  atomic.Bool // mixer moved on from this segment
 	end   atomic.Pointer[ending]
 }
 
@@ -129,7 +132,7 @@ func (p *Player) take(m *mixer, c *control) {
 		})
 	}
 	s, v := p.seg.Load(), &p.v
-	if s == nil || s == v.seg || s.gen != c.gen {
+	if s == nil || s.gen != c.gen || (v.seg != nil && v.seg.gen == c.gen) {
 		return
 	}
 	v.seg, v.pos, v.over, v.hungry = s, 0, false, true
@@ -152,7 +155,7 @@ func (p *Player) begin(m *mixer, now int64) bool {
 		v.fresh, v.gate = false, rampFrames // keep the attack
 	}
 	v.moving = true
-	p.marks.add(now, s.start+v.pos, s.gen, true)
+	p.marks.add(now, s.start+v.pos, s.gen, s.loop, true)
 	return true
 }
 
@@ -193,11 +196,22 @@ func (p *Player) play(m *mixer, out []float32, on bool) (n int, more bool) {
 // that is late.
 func (p *Player) dry(now int64, rest []float32) {
 	v := &p.v
-	if v.seg.end.Load() != nil {
+	if end := v.seg.end.Load(); end != nil {
 		if v.seg.waiting(v.pos) > 0 {
 			return // it was added after the read
 		}
+		if end.err == nil && p.loop.Load() {
+			if next := v.seg.next.Load(); next != nil {
+				old := v.seg
+				v.seg, v.pos = next, 0
+				old.done.Store(true)
+				p.marks.add(now, next.start, next.gen, next.loop, true)
+				p.signal()
+				return
+			}
+		}
 		v.over, v.gate = true, 0
+		p.endOut.Store(end)
 		p.endAt.Store(now)
 		p.endGen.Store(v.seg.gen + 1)
 		return
@@ -212,7 +226,7 @@ func (p *Player) stand(now int64) {
 	v := &p.v
 	if v.moving {
 		v.moving = false
-		p.marks.add(now, v.seg.start+v.pos, v.seg.gen, false)
+		p.marks.add(now, v.seg.start+v.pos, v.seg.gen, v.seg.loop, false)
 	}
 }
 
@@ -256,14 +270,16 @@ type marks struct {
 
 type mark struct {
 	at, pos atomic.Int64
+	loop    atomic.Uint64
 	tag     atomic.Uint64 // generation, and whether it moves in the lowest bit
 }
 
-func (q *marks) add(at, pos int64, gen uint64, moving bool) {
+func (q *marks) add(at, pos int64, gen, loop uint64, moving bool) {
 	n := q.n.Load()
 	m := &q.m[n%uint64(len(q.m))]
 	m.at.Store(at)
 	m.pos.Store(pos)
+	m.loop.Store(loop)
 	tag := gen << 1
 	if moving {
 		tag |= 1
@@ -273,18 +289,18 @@ func (q *marks) add(at, pos int64, gen uint64, moving bool) {
 }
 
 // find returns the position at time now, or ok false if gen never moved.
-func (q *marks) find(now int64, gen uint64) (pos int64, ok bool) {
+func (q *marks) find(now int64, gen uint64) (pos int64, loop uint64, ok bool) {
 	size := uint64(len(q.m))
 	for {
 		n := q.n.Load()
-		pos, ok = 0, false
+		pos, loop, ok = 0, 0, false
 		for i := n; i > 0 && n-i < size-1; i-- {
 			m := &q.m[(i-1)%size]
-			at, p, tag := m.at.Load(), m.pos.Load(), m.tag.Load()
+			at, p, lp, tag := m.at.Load(), m.pos.Load(), m.loop.Load(), m.tag.Load()
 			if tag>>1 != gen {
 				break
 			}
-			pos, ok = p, true
+			pos, loop, ok = p, lp, true
 			if at <= now {
 				if tag&1 != 0 {
 					pos += now - at
@@ -293,7 +309,7 @@ func (q *marks) find(now int64, gen uint64) (pos int64, ok bool) {
 			}
 		}
 		if q.n.Load() == n {
-			return pos, ok
+			return pos, loop, ok
 		}
 	}
 }

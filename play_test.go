@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"runtime"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -79,7 +80,7 @@ func TestPlayerIsExact(t *testing.T) {
 	if d, ok := p.Duration(); !ok || d != 1250*ms {
 		t.Fatalf("duration %v, %v", d, ok)
 	}
-	if pos, _ := p.Position(); pos != 1250*ms {
+	if pos := p.Position(); pos != 1250*ms {
 		t.Fatalf("position at the end is %v", pos)
 	}
 }
@@ -93,7 +94,7 @@ func TestPauseRamps(t *testing.T) {
 	w.AdvanceFrames(1000)
 	p.Pause()
 	w.AdvanceFrames(1000)
-	if pos, ok := p.Position(); pos != time.Duration(1000+ramp)*time.Second/rate || !ok {
+	if pos := p.Position(); pos != time.Duration(1000+ramp)*time.Second/rate {
 		t.Fatalf("paused at %v", pos)
 	}
 	p.Play()
@@ -159,7 +160,7 @@ func TestSeekDropsStaleAudio(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if pos, ok := p.Position(); pos != 2*time.Second || !ok {
+	if pos := p.Position(); pos != 2*time.Second {
 		t.Fatalf("position right after the seek is %v", pos)
 	}
 	w.AdvanceFrames(1000)
@@ -170,7 +171,7 @@ func TestSeekDropsStaleAudio(t *testing.T) {
 		want[1000+ramp+i] *= float32(i+1) / ramp
 	}
 	same(t, "seek", w.Speaker("").Take(), double(want))
-	if pos, _ := p.Position(); pos != 2*time.Second+(1000-ramp)*time.Second/rate {
+	if pos := p.Position(); pos != 2*time.Second+(1000-ramp)*time.Second/rate {
 		t.Fatalf("position after the seek is %v", pos)
 	}
 
@@ -226,20 +227,20 @@ func TestDoneWaitsUntilHeard(t *testing.T) {
 		spk.SetLatency(100*ms, true)
 		p := eng.NewPlayer(clip(t, constant(0.1, rate/2), mono).Source())
 		p.Play()
-		if pos, ok := p.Position(); pos != 0 || !ok {
-			t.Fatal("position before the start", pos, ok)
+		if pos := p.Position(); pos != 0 {
+			t.Fatal("position before the start", pos)
 		}
 		w.Advance(300 * ms)
-		if pos, ok := p.Position(); pos != 200*ms || !ok {
-			t.Fatal("position", pos, ok)
+		if pos := p.Position(); pos != 200*ms {
+			t.Fatal("position", pos)
 		}
 		p.Pause()
 		w.Advance(50 * ms)
-		if pos, _ := p.Position(); pos != 250*ms {
+		if pos := p.Position(); pos != 250*ms {
 			t.Fatal("position while the pause is not heard yet", pos)
 		}
 		w.Advance(200 * ms)
-		if pos, _ := p.Position(); pos != 305*ms {
+		if pos := p.Position(); pos != 305*ms {
 			t.Fatal("position while paused", pos)
 		}
 		p.Play()
@@ -256,8 +257,8 @@ func TestDoneWaitsUntilHeard(t *testing.T) {
 		spk.SetLatency(0, false)
 		p.Play()
 		w.Advance(200 * ms)
-		if pos, ok := p.Position(); pos != 100*ms || ok {
-			t.Fatal("position with unknown latency", pos, ok)
+		if pos := p.Position(); pos != 100*ms {
+			t.Fatal("position with unknown latency", pos)
 		}
 	})
 }
@@ -283,12 +284,12 @@ func TestResampledPlayer(t *testing.T) {
 	p := eng.NewPlayer(src)
 	p.Play()
 	w.Advance(500 * ms)
-	if pos, _ := p.Position(); pos != 500*ms {
+	if pos := p.Position(); pos != 500*ms {
 		t.Fatal("position", pos)
 	}
 	w.Advance(600 * ms)
 	<-p.Done()
-	if pos, _ := p.Position(); pos < 998*ms || pos > 1002*ms {
+	if pos := p.Position(); pos < 998*ms || pos > 1002*ms {
 		t.Fatal("length", pos)
 	}
 	out := left(w.Speaker("").Take())
@@ -431,7 +432,7 @@ func TestBus(t *testing.T) {
 	w := ggautest.NewWorld()
 	eng := w.Engine(ggau.Config{})
 	defer eng.Close()
-	music := eng.NewBus("music")
+	music := ggau.NewBus("music")
 	music.SetVolume(0.5)
 	p := eng.NewPlayer(endless(0.4), ggau.OnBus(music))
 	q := eng.NewPlayer(endless(0.2), ggau.OnBus(music), ggau.WithVolume(0.5))
@@ -671,5 +672,136 @@ func TestPlayNilAndEnumStrings(t *testing.T) {
 	}
 	if s := ggau.DeviceKind(99).String(); s != "DeviceKind(99)" {
 		t.Fatalf("unexpected DeviceKind string %q", s)
+	}
+}
+
+func TestLoopingPlayer(t *testing.T) {
+	w := ggautest.NewWorld()
+	eng := w.Engine(ggau.Config{})
+	defer eng.Close()
+	in := count(1, 1000)
+	c := clip(t, in, mono)
+	p := eng.NewPlayer(c.Source(), ggau.WithLoop(true))
+	defer p.Close()
+	if !p.Loop() {
+		t.Fatal("Loop should be true")
+	}
+	p.Play()
+	w.AdvanceFrames(2500)
+	want := make([]float32, 0, 2500)
+	want = append(want, in...)
+	want = append(want, in...)
+	want = append(want, in[:500]...)
+	same(t, "gapless loop", w.Speaker("").Take(), double(want))
+	if pos := p.Position(); pos != time.Duration(500)*time.Second/rate {
+		t.Fatalf("wrapped position = %v", pos)
+	}
+	p.SetLoop(false)
+	w.AdvanceFrames(1000)
+	<-p.Done()
+	if p.Err() != nil || p.State() != ggau.Ended {
+		t.Fatalf("end after SetLoop(false): %v %v", p.State(), p.Err())
+	}
+}
+
+func TestMuteAndEngineMaster(t *testing.T) {
+	w := ggautest.NewWorld()
+	eng := w.Engine(ggau.Config{})
+	defer eng.Close()
+
+	// Engine Output getter + SetOutput.
+	if eng.Output() != "" {
+		t.Fatalf("initial Output = %q", eng.Output())
+	}
+	w.AddSpeaker("usb")
+	eng.SetOutput("usb")
+	if eng.Output() != "usb" {
+		t.Fatalf("Output = %q", eng.Output())
+	}
+	eng.SetOutput("")
+
+	// Engine master volume and mute.
+	eng.SetVolume(0.5)
+	if eng.Volume() != 0.5 || eng.Muted() {
+		t.Fatalf("engine vol=%v muted=%v", eng.Volume(), eng.Muted())
+	}
+	bus := ggau.NewBus("sfx")
+	p := eng.NewPlayer(endless(0.8), ggau.OnBus(bus), ggau.WithVolume(0.5), ggau.WithMuted(true))
+	defer p.Close()
+	if p.Volume() != 0.5 || !p.Muted() {
+		t.Fatalf("player vol=%v muted=%v", p.Volume(), p.Muted())
+	}
+	p.Play()
+	w.AdvanceFrames(480)
+	same(t, "muted player", w.Speaker("").Take(), make([]float32, 2*480))
+
+	p.SetMuted(false)
+	w.AdvanceFrames(480)
+	out := left(w.Speaker("").Take())
+	// After 240-frame ramp: 0.8 * 0.5 (player) * 0.5 (master) = 0.2
+	same(t, "unmuted steady", out[ramp:], constant(0.2, 480-ramp))
+
+	bus.SetMuted(true)
+	if !bus.Muted() || bus.Volume() != 1 {
+		t.Fatalf("bus vol=%v muted=%v", bus.Volume(), bus.Muted())
+	}
+	w.AdvanceFrames(480)
+	same(t, "bus muted steady", left(w.Speaker("").Take())[ramp:], make([]float32, 480-ramp))
+
+	bus.SetMuted(false)
+	eng.SetMuted(true)
+	w.AdvanceFrames(480)
+	same(t, "master muted steady", left(w.Speaker("").Take())[ramp:], make([]float32, 480-ramp))
+	if eng.Volume() != 0.5 || !eng.Muted() {
+		t.Fatalf("master vol=%v muted=%v", eng.Volume(), eng.Muted())
+	}
+}
+
+func TestPlayerOnState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := ggautest.NewWorld()
+		w.AddSpeaker("usb")
+		eng := w.AsyncEngine(ggau.Config{Output: "usb"})
+		defer eng.Close()
+
+		var states []ggau.PlayerState
+		var p *ggau.Player
+		p = eng.NewPlayer(clip(t, constant(0.2, rate/5), mono).Source(), ggau.OnState(func(s ggau.PlayerState) {
+			_ = p.State() // must not deadlock
+			states = append(states, s)
+		}))
+		p.Play()
+		w.Run(50 * ms)
+		w.Remove("usb") // forces automatic pause
+		w.Run(50 * ms)
+		eng.SetOutput("")
+		p.Play()
+		w.Run(400 * ms)
+		p.Close()
+		synctest.Wait()
+
+		want := []ggau.PlayerState{ggau.Playing, ggau.Paused, ggau.Playing, ggau.Ended, ggau.Closed}
+		if !slices.Equal(states, want) {
+			t.Fatalf("states = %v, want %v", states, want)
+		}
+	})
+}
+
+func TestClipReadFramesAt(t *testing.T) {
+	in := count(1, 20) // 10 stereo frames
+	c := clip(t, in, stereo)
+	if c.Frames() != 10 {
+		t.Fatalf("Frames = %d", c.Frames())
+	}
+	dst := make([]float32, 7) // odd length -> truncates to 3 stereo frames
+	if n := c.ReadFramesAt(dst, 4); n != 3 {
+		t.Fatalf("ReadFramesAt = %d", n)
+	}
+	same(t, "ReadFramesAt", dst[:6], in[8:14])
+	if n := c.ReadFramesAt(dst, -1); n != 0 {
+		t.Fatalf("negative frame returned %d", n)
+	}
+	if n := c.ReadFramesAt(dst, 10); n != 0 {
+		t.Fatalf("past end returned %d", n)
 	}
 }

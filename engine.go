@@ -182,12 +182,30 @@ func (e *Engine) NewPlayer(src Source, opts ...PlayerOption) *Player {
 	return newPlayer(e.out.mixer, src, opts)
 }
 
-// NewBus returns a bus to put players on.
-func (e *Engine) NewBus(name string) *Bus { return newBus(name) }
-
 // SetOutput moves the engine's output to another device; empty means the
 // default device. What plays goes on there after a short silence.
 func (e *Engine) SetOutput(id string) { e.out.setDevice(id) }
+
+// Output is the ID of the engine's configured output device, or empty for the
+// default device.
+func (e *Engine) Output() string { return e.out.device() }
+
+// Volume is the master volume of the engine's output, sessions excluded,
+// ignoring Muted.
+func (e *Engine) Volume() float64 { return e.out.mixer.volume() }
+
+// SetVolume changes the master volume of the engine's output. 1 is unchanged.
+func (e *Engine) SetVolume(v float64) { e.out.mixer.fadeTo(v, 0) }
+
+// FadeTo moves the master volume of the engine's output over the time d.
+func (e *Engine) FadeTo(v float64, d time.Duration) { e.out.mixer.fadeTo(v, d) }
+
+// Muted reports whether the engine's output is muted.
+func (e *Engine) Muted() bool { return e.out.mixer.muted() }
+
+// SetMuted silences or restores the engine's output with a short ramp, keeping
+// Volume.
+func (e *Engine) SetMuted(m bool) { e.out.mixer.setMuted(m) }
 
 // Level is the loudness of the engine's output, sessions excluded.
 func (e *Engine) Level() Level { return e.out.mixer.level.level() }

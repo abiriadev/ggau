@@ -163,6 +163,40 @@ func (r *Receiver) Stats() Stats {
 	return s
 }
 
+// Reset clears buffered packets, timing estimates and statistics, as if the
+// Receiver were new.
+func (r *Receiver) Reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.slots {
+		r.slots[i].state = missing
+		r.slots[i].seq = 0
+		r.slots[i].ts = 0
+		r.slots[i].dur = 0
+		r.slots[i].payload = r.slots[i].payload[:0]
+	}
+	r.stats = Stats{}
+	r.head, r.last, r.first, r.lastTS = 0, 0, 0, 0
+	r.live, r.fresh, r.switching = false, false, false
+	r.probe = slot{}
+	r.probeAt, r.oldAt = 0, math.Inf(1)
+	r.epoch = time.Time{}
+	r.out, r.block = 0, 0
+	r.media.reset()
+	r.clock.reset()
+	r.jitter = newHistogram(firstDelay)
+	r.drift = drift{}
+	r.pull = 0
+	r.rs.ResetDrift()
+	r.rs.Reset()
+	r.dec.reset()
+	r.seen, r.seenAt, r.stalled = 0, 0, false
+	r.cursor, r.pcm = 0, nil
+	r.tailed, r.run, r.quiet = false, 0, true
+	r.pause = silence{}
+	r.since = 0
+}
+
 func duration(samples float64) time.Duration {
 	return time.Duration(samples * float64(time.Second) / sampleRate)
 }

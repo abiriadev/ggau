@@ -51,27 +51,31 @@ type Player struct {
 	ahead   int           // frames to read ahead, if live
 	oneShot bool          // made by Engine.Play
 	wake    chan struct{} // for the goroutine that reads src
+	onState *orderedQueue[PlayerState]
 
-	mu     sync.Mutex
-	fed    chan struct{} // closed when that goroutine is gone; nil if there is none
-	state  PlayerState
-	err    error
-	done   chan struct{}
-	base   context.Context // canceled by Close
-	shutup context.CancelFunc
-	ctx    context.Context // canceled by a seek too
-	cancel context.CancelFunc
-	last   int64 // position reported last
-	lastOf uint64
+	mu       sync.Mutex
+	fed      chan struct{} // closed when that goroutine is gone; nil if there is none
+	state    PlayerState
+	err      error
+	done     chan struct{}
+	base     context.Context // canceled by Close
+	shutup   context.CancelFunc
+	ctx      context.Context // canceled by a seek too
+	cancel   context.CancelFunc
+	last     int64 // position reported last
+	lastOf   uint64
+	lastLoop uint64
 
 	ctl    atomic.Pointer[control]
 	seg    atomic.Pointer[segment]
 	length atomic.Int64 // source frames, or -1
 	demand atomic.Int64 // frames a synchronous mixer waits for
+	loop   atomic.Bool
 
-	quiet  atomic.Bool   // paused and faded out
-	endGen atomic.Uint64 // generation + 1 that was mixed to its end
-	endAt  atomic.Int64  // on the mixer's clock
+	quiet  atomic.Bool             // paused and faded out
+	endGen atomic.Uint64           // generation + 1 that was mixed to its end
+	endAt  atomic.Int64            // on the mixer's clock
+	endOut atomic.Pointer[ending]  // outcome of endGen
 	marks  marks
 
 	v voice
@@ -94,7 +98,27 @@ func OnBus(b *Bus) PlayerOption { return func(p *Player) { p.bus = b } }
 
 // WithVolume sets the volume to start with. 1 is unchanged.
 func WithVolume(v float64) PlayerOption {
-	return func(p *Player) { p.edit(func(c *control) { c.fade = newFade(cleanVolume(v)) }) }
+	return func(p *Player) { p.edit(func(c *control) { c.fade = c.fade.withVolume(v) }) }
+}
+
+// WithMuted starts the player muted while keeping its volume.
+func WithMuted(m bool) PlayerOption {
+	return func(p *Player) { p.edit(func(c *control) { c.fade = c.fade.withMuted(m) }) }
+}
+
+// WithLoop makes the player repeat a seekable, non-live source seamlessly.
+func WithLoop(on bool) PlayerOption {
+	return func(p *Player) { p.loop.Store(on) }
+}
+
+// OnState calls fn whenever the player's state changes, one at a time and in
+// order, on a goroutine of its own so fn may call back into the player.
+func OnState(fn func(PlayerState)) PlayerOption {
+	return func(p *Player) {
+		if fn != nil {
+			p.onState = &orderedQueue[PlayerState]{handle: fn}
+		}
+	}
 }
 
 func newPlayer(m *mixer, src Source, opts []PlayerOption) *Player {
@@ -152,7 +176,7 @@ func (p *Player) measure() {
 func (p *Player) Play() {
 	p.mu.Lock()
 	if p.state == Ended && p.seeker != nil {
-		p.seek(0)
+		p.seek(0, false)
 	}
 	if p.state != Paused {
 		p.mu.Unlock()
@@ -162,11 +186,21 @@ func (p *Player) Play() {
 		p.mu.Unlock()
 		return
 	}
-	p.state = Playing
+	p.setState(Playing)
 	p.edit(func(c *control) { c.playing = true })
 	p.mu.Unlock()
 	p.signal()
 	p.m.add(p)
+}
+
+func (p *Player) setState(next PlayerState) {
+	if p.state == next {
+		return
+	}
+	p.state = next
+	if p.onState != nil {
+		p.onState.push(next)
+	}
 }
 
 // launch starts the goroutine that reads the source, unless it runs. It ends
@@ -220,7 +254,7 @@ func (p *Player) Pause() {
 
 func (p *Player) pause() {
 	if p.state == Playing {
-		p.state = Paused
+		p.setState(Paused)
 		p.edit(func(c *control) { c.playing = false })
 		p.nudge()
 	}
@@ -246,7 +280,7 @@ func (p *Player) Seek(d time.Duration) error {
 	if n := p.length.Load(); n >= 0 {
 		frame = min(frame, n)
 	}
-	p.seek(frame)
+	p.seek(frame, true)
 	if !p.launch() {
 		return p.err
 	}
@@ -254,17 +288,22 @@ func (p *Player) Seek(d time.Duration) error {
 	return nil
 }
 
-func (p *Player) seek(frame int64) {
+func (p *Player) seek(frame int64, notify bool) {
 	if p.state == Ended {
-		p.state, p.err, p.done = Paused, nil, make(chan struct{})
+		p.err, p.done = nil, make(chan struct{})
+		if notify {
+			p.setState(Paused)
+		} else {
+			p.state = Paused
+		}
 	}
 	p.cancel()
 	p.ctx, p.cancel = context.WithCancel(p.base)
 	p.edit(func(c *control) { c.gen, c.seek = c.gen+1, frame })
 }
 
-// Volume is the volume the player has or is fading to.
-func (p *Player) Volume() float64 { return p.ctl.Load().fade.to }
+// Volume is the volume the player has or is fading to, ignoring Muted.
+func (p *Player) Volume() float64 { return p.ctl.Load().fade.vol }
 
 // SetVolume changes the volume. 1 is unchanged.
 func (p *Player) SetVolume(v float64) { p.FadeTo(v, 0) }
@@ -277,27 +316,46 @@ func (p *Player) FadeTo(v float64, d time.Duration) {
 	p.edit(func(c *control) { c.fade = c.fade.then(v, d) })
 }
 
+// Muted reports whether the player is muted.
+func (p *Player) Muted() bool { return p.ctl.Load().fade.muted }
+
+// SetMuted silences or restores the player with a short ramp, keeping Volume.
+func (p *Player) SetMuted(m bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.edit(func(c *control) { c.fade = c.fade.mute(m) })
+}
+
+// Loop reports whether the player repeats its source when it reaches the end.
+func (p *Player) Loop() bool { return p.loop.Load() }
+
+// SetLoop controls whether a seekable, non-live source repeats seamlessly.
+func (p *Player) SetLoop(on bool) {
+	p.loop.Store(on)
+	p.signal()
+}
+
 // Position estimates which part of the source is being heard. After a seek it
-// is the new position at once. ok is false when the platform does not tell how
-// long audio takes to be heard; the result is then a rough guess.
-func (p *Player) Position() (pos time.Duration, ok bool) {
+// is the new position at once. When the platform does not report output
+// latency, the estimate uses the configured buffer length instead.
+func (p *Player) Position() time.Duration {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	mixed := p.m.mixed.Load()
-	lag, ok := p.m.lag()
+	lag, _ := p.m.lag()
 	c := p.ctl.Load()
-	frames, moved := p.marks.find(mixed-lag, c.gen)
+	frames, loop, moved := p.marks.find(mixed-lag, c.gen)
 	if !moved {
 		if p.form.check() != nil {
-			return 0, true
+			return 0
 		}
-		return timeAt(c.seek, p.form.SampleRate), true
+		return timeAt(c.seek, p.form.SampleRate)
 	}
-	if p.lastOf != c.gen {
-		p.lastOf, p.last = c.gen, 0
+	if p.lastOf != c.gen || p.lastLoop != loop {
+		p.lastOf, p.lastLoop, p.last = c.gen, loop, 0
 	}
 	p.last = max(p.last, frames) // the estimate of lag wobbles
-	return toTime(p.last), ok
+	return toTime(p.last)
 }
 
 // Duration is the length of the source, if it knows.
@@ -354,8 +412,12 @@ func (p *Player) shut(why error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.state != Closed {
-		p.end(why)
-		p.state = Closed
+		if p.state != Ended {
+			p.err = why
+			close(p.done)
+			p.edit(func(c *control) { c.playing = false })
+		}
+		p.setState(Closed)
 		p.shutup()
 		p.nudge()
 	}
@@ -366,9 +428,10 @@ func (p *Player) end(err error) {
 	if p.state == Ended || p.state == Closed {
 		return
 	}
-	p.state, p.err = Ended, err
+	p.err = err
 	close(p.done)
 	p.edit(func(c *control) { c.playing = false })
+	p.setState(Ended)
 }
 
 // finish ends generation gen, unless a seek came in between.
@@ -391,6 +454,9 @@ func (p *Player) ended() (gen uint64, at int64) {
 }
 
 func (p *Player) endErr(gen uint64) error {
+	if e := p.endOut.Load(); e != nil {
+		return e.err
+	}
 	if s := p.seg.Load(); s != nil && s.gen == gen {
 		if e := s.end.Load(); e != nil {
 			return e.err

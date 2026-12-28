@@ -296,6 +296,72 @@ func (s *Session) NewPlayer(src Source, opts ...PlayerOption) *Player {
 	return newPlayer(s.mixer, src, opts)
 }
 
+// Input is the ID of the session's configured input device, or empty for the
+// default microphone.
+func (s *Session) Input() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.Input
+}
+
+// Output is the ID of the session's configured output device, or empty for the
+// default speaker.
+func (s *Session) Output() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.Output
+}
+
+// SetDevices moves the session to another microphone and speaker in one reopen.
+// Empty IDs mean the default devices. It does nothing after the session ends.
+func (s *Session) SetDevices(input, output string) {
+	s.mu.Lock()
+	if s.why != nil || (s.cfg.Input == input && s.cfg.Output == output) {
+		s.mu.Unlock()
+		return
+	}
+	s.cfg.Input, s.cfg.Output = input, output
+	s.mu.Unlock()
+	s.link.retarget([]use{
+		{kind: driver.Input, id: input}, {kind: driver.Output, id: output},
+	})
+	s.link.nudge()
+}
+
+// SetInput moves the session's microphone to another device; empty means the
+// default microphone.
+func (s *Session) SetInput(id string) {
+	s.mu.Lock()
+	out := s.cfg.Output
+	if s.why != nil || s.cfg.Input == id {
+		s.mu.Unlock()
+		return
+	}
+	s.cfg.Input = id
+	s.mu.Unlock()
+	s.link.retarget([]use{
+		{kind: driver.Input, id: id}, {kind: driver.Output, id: out},
+	})
+	s.link.nudge()
+}
+
+// SetOutput moves the session's speaker to another device; empty means the
+// default speaker.
+func (s *Session) SetOutput(id string) {
+	s.mu.Lock()
+	in := s.cfg.Input
+	if s.why != nil || s.cfg.Output == id {
+		s.mu.Unlock()
+		return
+	}
+	s.cfg.Output = id
+	s.mu.Unlock()
+	s.link.retarget([]use{
+		{kind: driver.Input, id: in}, {kind: driver.Output, id: id},
+	})
+	s.link.nudge()
+}
+
 // SetMuted replaces what recorders receive by silence. The microphone and echo
 // cancellation keep running, and InputLevel still shows what they hear.
 func (s *Session) SetMuted(m bool) { s.muted.Store(m) }

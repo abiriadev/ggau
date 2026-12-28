@@ -91,8 +91,22 @@ func (c *Clip) read(dst []float32, pos int64) (frames int) {
 // Format is 48 kHz with the channels of the original.
 func (c *Clip) Format() Format { return Format{SampleRate: rate, Channels: c.channels} }
 
+// Frames is the clip's length in 48 kHz frames.
+func (c *Clip) Frames() int { return c.frames() }
+
 // Duration is the clip's length.
 func (c *Clip) Duration() time.Duration { return toTime(int64(c.frames())) }
+
+// ReadFramesAt copies interleaved frames starting at frame into dst and returns
+// the number of frames copied. It is safe to call concurrently, for drawing
+// waveforms zoomed past [peaks.Peaks] resolution.
+func (c *Clip) ReadFramesAt(dst []float32, frame int) int {
+	if frame < 0 || frame >= c.frames() || len(dst) < c.channels {
+		return 0
+	}
+	want := len(dst) / c.channels * c.channels
+	return copy(dst[:want], c.samples[frame*c.channels:]) / c.channels
+}
 
 // Source returns a new Source that reads the clip and can seek, for a Player
 // that needs control over it or for drawing its waveform.

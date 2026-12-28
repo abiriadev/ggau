@@ -59,6 +59,10 @@ func (o *output) setDevice(id string) {
 	o.kick()
 }
 
+func (o *output) device() string {
+	return o.link.devices()[0].id
+}
+
 func (o *output) close() {
 	o.mixer.close(ErrClosed)
 	o.once.Do(o.link.abandon)
