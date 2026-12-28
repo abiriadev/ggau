@@ -553,8 +553,8 @@ func TestBigStart(t *testing.T) {
 		w.AdvanceFrames(1440)
 		w.SetBlocks(480)
 		time.Sleep(10 * ms) // the device plays what it got
-		w.Run(500 * ms)
-		if s := call.Stats(); s.Underruns != 0 || s.Silence != 0 {
+		w.Run(30 * time.Second)
+		if s := call.Stats(); s.Underruns != 0 || s.Silence != 0 || s.Buffer != 20*ms {
 			t.Fatalf("%+v", s)
 		}
 	})

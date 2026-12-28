@@ -21,7 +21,7 @@ type sessionOut struct {
 	target    atomic.Int64 // frames to have ready
 	underruns atomic.Int64
 	silence   atomic.Int64 // frames
-	block     atomic.Int64 // largest callback, in frames
+	block     atomic.Int64 // largest callback lately, in frames
 	low       atomic.Int64 // least that a callback left behind, since looked at
 
 	// Callback only.
@@ -123,6 +123,7 @@ func (o *sessionOut) adapt(now time.Time) {
 		if low := o.low.Swap(o.lowest()); low > 2*mixStep && low < o.lowest() {
 			target -= mixStep
 		}
+		o.block.Store(0) // the next callback tells again; the first may have been larger
 		o.calm = now
 	}
 	least := o.block.Load() + mixStep // a callback must find all it wants
