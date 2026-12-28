@@ -151,13 +151,12 @@ func (d *Reader) readHeaders(ctx context.Context) (skip int64, err error) {
 	}
 	// Then a packet with the tags, that ends its page. It can be large, with a
 	// picture in it.
-	for first := true; ; first = false {
+	for first := true; ; {
 		p, err := d.pages.next(ctx)
 		if err != nil {
 			return 0, eofInvalid(err, "no end of the tags")
 		}
 		if p.serial != d.serial {
-			first = true
 			continue
 		}
 		if p.flags&flagContinued == 0 && !(first && bytes.HasPrefix(p.body, []byte("OpusTags"))) {
@@ -167,6 +166,7 @@ func (d *Reader) readHeaders(ctx context.Context) (skip int64, err error) {
 			d.pages.again = &p
 			return skip, nil
 		}
+		first = false
 		for _, n := range p.lacing {
 			if n < 255 {
 				d.dataStart = p.end
