@@ -472,6 +472,47 @@ func TestBounds(t *testing.T) {
 	}
 }
 
+// A frame may have up to 4 units, and not each as many.
+func TestPacks(t *testing.T) {
+	all := units(load(t, "stereo.aac"))
+	for len(all) < 200 {
+		all = append(all, all...)
+	}
+	for name, sizes := range map[string][]int{
+		"same": {2}, "changing": {1, 3, 2, 4}, "a shorter last": {4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 1},
+	} {
+		var plain, packed [][]byte
+		for i, rest := 0, all; len(rest) > 0; i++ {
+			n := min(sizes[i%len(sizes)], len(rest))
+			packed = append(packed, adtsFrame(4, 2, rest[:n]...))
+			for _, u := range rest[:n] {
+				plain = append(plain, adtsFrame(4, 2, u))
+			}
+			rest = rest[n:]
+		}
+		want := readAll(t, open(t, bytes.NewReader(slices.Concat(plain...))), 4096)
+		data := slices.Concat(packed...)
+		if got := readAll(t, open(t, stream(data)), 4096); apart(got, want) != 0 {
+			t.Errorf("%s: %d frames in a stream, want %d", name, len(got)/2, len(want)/2)
+		}
+		r := open(t, bytes.NewReader(data))
+		if n, _ := r.Frames(); int(n) != len(want)/2 {
+			t.Errorf("%s: Frames: %d, want %d", name, n, len(want)/2)
+		}
+		if got := readAll(t, r, 4096); apart(got, want) != 0 {
+			t.Errorf("%s: %d frames, want %d", name, len(got)/2, len(want)/2)
+		}
+		for to := 0; to < len(want)/2; to += 7001 {
+			if err := r.SeekFrame(context.Background(), int64(to)); err != nil {
+				t.Fatal(err)
+			}
+			if apart(readAll(t, r, 4096), want[2*to:]) != 0 {
+				t.Errorf("%s: a seek to %d is off", name, to)
+			}
+		}
+	}
+}
+
 // endless is data that goes on with junk, and cancels after some reads of it.
 type endless struct {
 	data   io.Reader

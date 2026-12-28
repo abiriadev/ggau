@@ -30,7 +30,9 @@ const (
 	maxUnit = 64 << 10
 	// maxChannels is how many a file may have.
 	maxChannels = 8
-	// probed is how many units are decoded to learn the format. HE-AAC may
+	// maxPack is how many units may come in one.
+	maxPack = 4
+	// probed is how many packs are decoded to learn the format. HE-AAC may
 	// tell that it is that only in the units, and not in each of them.
 	probed = 24
 	// preroll is how many units are decoded and left out before the target of
@@ -42,18 +44,19 @@ const (
 )
 
 // units are the access units of a file, each of which decodes to the same
-// number of frames.
+// number of frames. They come in packs of 1 to maxPack.
 type units interface {
-	// next returns the next one, valid until the next call. It is nil if it is
-	// damaged. The error is io.EOF at the end. After a cancel it can be called
-	// again.
-	next(ctx context.Context) ([]byte, error)
-	// seek goes to a unit by its number, up to count.
-	seek(ctx context.Context, n int64) error
-	// count is -1 if it is unknown.
+	// next returns the next pack, valid until the next call, and how many
+	// units it has. It is nil if it is damaged. The error is io.EOF at the
+	// end. After a cancel it can be called again.
+	next(ctx context.Context) (pack []byte, n int, err error)
+	// seek goes to the pack that has a unit, by its number below count, and
+	// returns the number of the first unit in it.
+	seek(ctx context.Context, n int64) (int64, error)
+	// count is how many units there are, -1 if it is unknown.
 	count() int64
-	// decode is the decoder's method for them.
-	decode(dec *aac.Decoder, dst []float32, unit []byte) ([]float32, error)
+	// decode is the decoder's method for packs.
+	decode(dec *aac.Decoder, dst []float32, pack []byte) ([]float32, error)
 }
 
 // Reader decodes an AAC file. It implements ggau.Source, ggau.Seeker and
@@ -71,9 +74,9 @@ type Reader struct {
 	// if it is not known yet.
 	first, end int64
 
-	at   int64     // where the next unit starts
+	at   int64     // where the next pack starts
 	from int64     // the next frame to return
-	pcm  []float32 // a decoded unit
+	pcm  []float32 // a decoded pack
 	out  []float32 // and mixed
 	rest []float32 // what of it is not returned yet
 
@@ -141,18 +144,18 @@ func (d *Reader) probe(ctx context.Context) error {
 	config := dec.Config() // as the units that could be decoded have it
 	var last error
 	for range probed {
-		unit, err := d.units.next(ctx)
+		pack, _, err := d.units.next(ctx)
 		if err == io.EOF || err == errJunk {
 			break // what came before may do
 		}
 		if err != nil {
 			return err
 		}
-		if unit == nil {
+		if pack == nil {
 			continue
 		}
 		err = safeCall(func() error {
-			d.pcm, err = d.units.decode(dec, d.pcm[:0], unit)
+			d.pcm, err = d.units.decode(dec, d.pcm[:0], pack)
 			return err
 		})
 		if err != nil {
@@ -186,16 +189,14 @@ func (d *Reader) probe(ctx context.Context) error {
 			d.size *= 2
 		}
 	}
-	if s, ok := d.units.(*adts); ok {
-		d.size *= int64(s.blocks)
-	}
 	d.format = ggau.Format{SampleRate: rate, Channels: min(c.Channels, 2)}
 	if !d.format.Valid() {
 		return unsupported("%d Hz", rate)
 	}
 	d.mix = downmix(c.Channels, c.ChannelConfig)
-	d.out = make([]float32, d.size*int64(d.format.Channels))
-	return d.units.seek(ctx, 0)
+	d.out = make([]float32, maxPack*d.size*int64(d.format.Channels))
+	_, err = d.units.seek(ctx, 0)
+	return err
 }
 
 // Format implements ggau.Source.
@@ -242,49 +243,51 @@ func (d *Reader) ReadFrames(ctx context.Context, dst []float32) (n int, err erro
 	return n, nil
 }
 
-// read puts what is to be heard of the next unit in d.rest, which may be
+// read puts what is to be heard of the next pack in d.rest, which may be
 // nothing. The error is io.EOF at the end.
 func (d *Reader) read(ctx context.Context) error {
 	if d.end >= 0 && d.at >= d.end {
 		return io.EOF
 	}
-	unit, err := d.units.next(ctx)
+	pack, n, err := d.units.next(ctx)
 	if err != nil {
 		return err
 	}
 	channels := d.config.Channels
-	want := int(d.size) * channels
-	if unit != nil {
+	size := int64(n) * d.size
+	want := int(size) * channels
+	if pack != nil {
 		err = safeCall(func() error {
-			d.pcm, err = d.units.decode(d.dec, d.pcm[:0], unit)
+			d.pcm, err = d.units.decode(d.dec, d.pcm[:0], pack)
 			return err
 		})
 	}
 	ch := d.format.Channels
-	if unit == nil || err != nil || len(d.pcm) != want || d.dec.Config().Channels != channels {
-		clear(d.out)
+	out := d.out[:int(size)*ch]
+	if pack == nil || err != nil || len(d.pcm) != want || d.dec.Config().Channels != channels {
+		clear(out)
 		if d.dec, err = renew(d.dec, d.config); err != nil {
 			return err
 		}
 	} else if d.mix == nil {
-		copy(d.out, d.pcm)
+		copy(out, d.pcm)
 	} else {
-		clear(d.out)
+		clear(out)
 		for i, v := range d.pcm {
 			g := d.mix[i%channels]
 			at := i / channels * 2
-			d.out[at] += v * g[0]
-			d.out[at+1] += v * g[1]
+			out[at] += v * g[0]
+			out[at+1] += v * g[1]
 		}
 	}
-	for i, v := range d.out {
+	for i, v := range out {
 		if v-v != 0 {
-			d.out[i] = 0
+			out[i] = 0
 		}
 	}
 
 	start := d.at
-	d.at += d.size
+	d.at += size
 	from, to := max(d.from, start), d.at
 	if d.end >= 0 {
 		to = min(to, d.end)
@@ -293,7 +296,7 @@ func (d *Reader) read(ctx context.Context) error {
 		return nil
 	}
 	d.from = to
-	d.rest = d.out[int(from-start)*ch : int(to-start)*ch]
+	d.rest = out[int(from-start)*ch : int(to-start)*ch]
 	return nil
 }
 
@@ -337,8 +340,8 @@ func (d *Reader) SeekFrame(ctx context.Context, target int64) error {
 		before = prerollHE
 	}
 	to := d.first + target
-	unit := max(0, to/d.size-before)
-	if err := d.units.seek(ctx, unit); err != nil {
+	unit, err := d.units.seek(ctx, max(0, to/d.size-before))
+	if err != nil {
 		if ctx.Err() != nil {
 			d.err = ctx.Err()
 			return d.err

@@ -2,6 +2,7 @@ package aac
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"io"
 	"slices"
@@ -21,18 +22,23 @@ const (
 // errJunk reports more than maxJunk.
 var errJunk = invalid("no AAC frames")
 
+// place is where a frame is.
+type place struct {
+	offset int64
+	unit   int64 // the number of its first unit
+}
+
 // adts reads the frames of an ADTS stream. Whether a frame starts at some
 // place depends only on what is there, so that reading from any frame gives
 // the same ones after it.
 type adts struct {
 	in     *input
 	config aac.Config
-	blocks int     // units in a frame
 	first  []byte  // the header of the first frame
 	size   int     // of the frame returned last, which is still to be skipped
 	junk   int     // how much other data came while maxJunk held
-	index  []int64 // the offset of every so many frames
-	total  int64   // -1 if unknown
+	index  []place // of every so many frames
+	total  int64   // of the units, -1 if unknown
 
 	// Without seeking, the frames that are read to learn the format are kept
 	// until seek goes back to them.
@@ -45,7 +51,7 @@ func newADTS(ctx context.Context, in *input) (*adts, error) {
 	if err := s.skipTag(); err != nil {
 		return nil, err
 	}
-	_, err := s.next(ctx)
+	_, n, err := s.next(ctx)
 	if err == io.EOF {
 		return nil, errJunk
 	}
@@ -56,19 +62,21 @@ func newADTS(ctx context.Context, in *input) (*adts, error) {
 		s.size, s.kept = 0, nil // it is still there to be read again
 		return s, nil
 	}
-	for n := int64(0); err == nil; n++ {
-		if n%indexEvery == 0 {
-			s.index = append(s.index, in.at)
+	s.total = 0
+	for i := 0; err == nil; i++ {
+		if i%indexEvery == 0 {
+			s.index = append(s.index, place{in.at, s.total})
 		}
-		if s.total = n + 1; s.total*int64(s.blocks) > maxUnits {
+		if s.total += int64(n); s.total > maxUnits {
 			return nil, unsupported("more than %d access units", maxUnits)
 		}
-		_, err = s.next(ctx)
+		_, n, err = s.next(ctx)
 	}
 	if err != io.EOF {
 		return nil, err
 	}
-	return s, s.seek(ctx, 0)
+	_, err = s.seek(ctx, 0)
+	return s, err
 }
 
 // skipTag passes over an ID3v2 tag.
@@ -98,6 +106,9 @@ func alike(b, other []byte) bool {
 	return b[0] == 0xff && b[1]&0xf6 == 0xf0 && b[1]&8 == other[1]&8 && b[2]&0xfd == other[2]&0xfd && b[3]&0xc0 == other[3]&0xc0
 }
 
+// blocks is how many units a frame has.
+func blocks(header []byte) int { return int(header[6]&3) + 1 }
+
 // frame returns the size of the frame at the start of what is to be read, or 0
 // if there is none.
 func (s *adts) frame(b []byte) (int, error) {
@@ -105,10 +116,10 @@ func (s *adts) frame(b []byte) (int, error) {
 		return 0, nil
 	}
 	h, err := aac.ParseADTS(b)
-	if err != nil || s.first != nil && h.Blocks != s.blocks {
+	if err != nil {
 		return 0, nil
 	}
-	if s.first != nil {
+	if s.first != nil && h.Blocks == blocks(s.first) {
 		b, err = s.in.br.Peek(h.FrameLength)
 		if err != nil && err != io.EOF {
 			return 0, err
@@ -118,7 +129,8 @@ func (s *adts) frame(b []byte) (int, error) {
 		}
 		return h.FrameLength, nil
 	}
-	// The first one is to be followed by another, or the end.
+	// The first one, and one with another number of units than that, is to be
+	// followed by another, or the end.
 	b, err = s.in.br.Peek(h.FrameLength + adtsHeader)
 	if err != nil && err != io.EOF {
 		return 0, err
@@ -129,45 +141,46 @@ func (s *adts) frame(b []byte) (int, error) {
 	if after := b[h.FrameLength:]; len(after) == adtsHeader && !alike(after, b) && string(after[:3]) != "TAG" {
 		return 0, nil
 	}
-	s.first = slices.Clone(b[:adtsHeader])
-	s.config, s.blocks = h.Config, h.Blocks
+	if s.first == nil {
+		s.first, s.config = slices.Clone(b[:adtsHeader]), h.Config
+	}
 	return h.FrameLength, nil
 }
 
-func (s *adts) next(ctx context.Context) ([]byte, error) {
+func (s *adts) next(ctx context.Context) ([]byte, int, error) {
 	if s.learnt && len(s.kept) > 0 {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		b := s.kept[0]
 		s.kept = s.kept[1:]
-		return b, nil
+		return b, blocks(b), nil
 	}
 	if err := s.in.skip(s.size); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	s.size = 0
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		b, err := s.in.br.Peek(adtsHeader)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		size, err := s.frame(b)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if size > 0 {
 			if b, err = s.in.br.Peek(size); err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			s.size = size
 			if s.in.s == nil && !s.learnt {
 				s.kept = append(s.kept, slices.Clone(b))
 			}
-			return b, nil
+			return b, blocks(b), nil
 		}
 		// Go on where a header may be.
 		b, _ = s.in.br.Peek(s.in.br.Buffered())
@@ -176,36 +189,45 @@ func (s *adts) next(ctx context.Context) ([]byte, error) {
 			n = at + 1
 		}
 		if err := s.in.skip(n); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		// NewReader cannot be canceled, and a stream may have no end.
 		if s.first == nil || s.in.s == nil && !s.learnt {
 			if s.junk += n; s.junk > maxJunk {
-				return nil, errJunk
+				return nil, 0, errJunk
 			}
 		}
 	}
 }
 
-func (s *adts) seek(ctx context.Context, n int64) error {
+func (s *adts) seek(ctx context.Context, n int64) (int64, error) {
 	if s.in.s == nil {
 		s.learnt = true // it only goes back to the start
-		return nil
+		return 0, nil
+	}
+	i, found := slices.BinarySearchFunc(s.index, n, func(p place, n int64) int { return cmp.Compare(p.unit, n) })
+	if !found {
+		i--
 	}
 	s.size = 0
-	if err := s.in.jump(s.index[n/indexEvery]); err != nil {
-		return err
+	if err := s.in.jump(s.index[i].offset); err != nil {
+		return 0, err
 	}
-	for range n % indexEvery {
-		if _, err := s.next(ctx); err != nil {
-			return err
+	for at := s.index[i].unit; ; {
+		_, k, err := s.next(ctx)
+		if err != nil {
+			return 0, err
 		}
+		if at+int64(k) > n {
+			s.size = 0 // it is still there to be read again
+			return at, nil
+		}
+		at += int64(k)
 	}
-	return nil
 }
 
 func (s *adts) count() int64 { return s.total }
 
-func (s *adts) decode(dec *aac.Decoder, dst []float32, unit []byte) ([]float32, error) {
-	return dec.DecodeADTS(dst, unit)
+func (s *adts) decode(dec *aac.Decoder, dst []float32, pack []byte) ([]float32, error) {
+	return dec.DecodeADTS(dst, pack)
 }

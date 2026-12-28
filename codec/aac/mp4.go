@@ -150,7 +150,8 @@ func readMP4(in *input) (*mp4, error) {
 			return nil, invalid("an empty track")
 		}
 		f.readTimes(movie, x.body)
-		return f, f.seek(context.Background(), 0)
+		_, err = f.seek(context.Background(), 0)
+		return f, err
 	}
 	if other != "" {
 		return nil, unsupported("%q audio", other)
@@ -520,20 +521,20 @@ func scale(v uint64, num, den uint32) int64 {
 	return int64(min(q, math.MaxInt64/4))
 }
 
-func (f *mp4) next(ctx context.Context) ([]byte, error) {
+func (f *mp4) next(ctx context.Context) ([]byte, int, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if f.at >= f.count() {
-		return nil, io.EOF
+		return nil, 0, io.EOF
 	}
 	size := f.sizes[f.at]
 	if size == 0 || size > maxUnit {
 		f.at++
-		return nil, nil
+		return nil, 1, nil
 	}
 	if err := f.in.seek(f.offsets[f.at]); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if cap(f.unit) < int(size) {
 		f.unit = make([]byte, max(size, 4096))
@@ -542,21 +543,18 @@ func (f *mp4) next(ctx context.Context) ([]byte, error) {
 	err := f.in.read(b)
 	if ended(err) {
 		f.at++
-		return nil, nil // it points past the end
+		return nil, 1, nil // it points past the end
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	f.at++
-	return b, nil
+	return b, 1, nil
 }
 
-func (f *mp4) seek(_ context.Context, n int64) error {
+func (f *mp4) seek(_ context.Context, n int64) (int64, error) {
 	f.at = n
-	if n >= f.count() {
-		return nil
-	}
-	return f.in.seek(f.offsets[n])
+	return n, f.in.seek(f.offsets[n])
 }
 
 func (f *mp4) count() int64 { return int64(len(f.sizes)) }
