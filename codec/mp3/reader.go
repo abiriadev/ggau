@@ -4,6 +4,7 @@
 package mp3
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -37,6 +38,10 @@ type Reader struct {
 
 	format ggau.Format
 	frames int64 // -1 if unknown
+	start  int64 // decoded frames before the first one
+	skip   int64 // decoded frames to leave out next
+	cut    int64 // in a stream, where its end should be, or -1
+	tail   int64 // decoded frames after cut if it is the end
 	pos    int64
 	atEOF  bool
 	err    error // sticky until a seek
@@ -53,15 +58,33 @@ var (
 
 // NewReader reads the header of an MP3 stream from r. Seeking works if r is a
 // usable io.Seeker. The Reader never closes r.
+//
+// The silence that the encoder added at the start and the end is left out where
+// the file states it, so that the tracks of an album can follow each other
+// without a gap.
 func NewReader(r io.Reader) (*Reader, error) {
 	if r == nil {
 		return nil, invalid("nil reader")
 	}
 	seekable := isSeekable(r)
 	src := r
-	if !seekable {
+	var info infoFrame
+	var tagged bool
+	if seekable {
+		s := r.(io.Seeker)
+		from, err := s.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return nil, err
+		}
+		info, tagged = findInfo(bufio.NewReaderSize(r, infoSpan))
+		if _, err := s.Seek(from, io.SeekStart); err != nil {
+			return nil, err
+		}
+	} else {
+		br := bufio.NewReaderSize(r, infoSpan)
+		info, tagged = findInfo(br)
 		// Hide non-working io.Seeker (such as a pipe *os.File) from go-mp3.
-		src = struct{ io.Reader }{r}
+		src = struct{ io.Reader }{br}
 	}
 	var dec *gomp3.Decoder
 	err := safeCall(func() error {
@@ -79,15 +102,33 @@ func NewReader(r io.Reader) (*Reader, error) {
 	if sr > maxRate {
 		return nil, unsupported("sample rate %d Hz", sr)
 	}
-	frames := int64(-1)
+	frames, start := int64(-1), int64(0)
+	cut, tail := int64(-1), int64(0)
 	if n := dec.Length(); n >= 0 {
 		frames = n / bytesPerFrm
+	}
+	if tagged && (frames < 0 || frames > info.start()+info.tail()) {
+		start = info.start()
+		// Files are joined by putting one after the other, and the tag
+		// speaks of the first only.
+		switch total := info.total(); {
+		case frames >= 0 && frames == total:
+			frames -= start + info.tail()
+		case frames >= 0:
+			frames -= start
+		case total > start+info.tail():
+			cut, tail = total-start-info.tail(), info.tail()
+		}
 	}
 	return &Reader{
 		dec:      dec,
 		seekable: seekable,
 		format:   ggau.Format{SampleRate: sr, Channels: channels},
 		frames:   frames,
+		start:    start,
+		cut:      cut,
+		tail:     tail,
+		skip:     start,
 		raw:      make([]byte, 8192*bytesPerFrm),
 	}, nil
 }
@@ -115,7 +156,30 @@ func (d *Reader) ReadFrames(ctx context.Context, dst []float32) (n int, err erro
 		if d.err != nil {
 			return n, d.err
 		}
-		wantBytes := min(len(dst)/channels*bytesPerFrm, len(d.raw))
+		want := int64(len(dst) / channels)
+		if d.frames >= 0 {
+			if want = min(want, d.frames-d.pos); want <= 0 {
+				d.atEOF = true
+				d.err = io.EOF
+				return n, io.EOF
+			}
+		}
+		if d.cut >= 0 {
+			if d.pos == d.cut {
+				if d.ends() {
+					d.frames = d.pos
+					d.atEOF = true
+					d.err = io.EOF
+					return n, io.EOF
+				}
+				continue
+			}
+			want = min(want, d.cut-d.pos)
+		}
+		if d.skip > 0 {
+			want = d.skip
+		}
+		wantBytes := int(min(want*bytesPerFrm, int64(len(d.raw))))
 		var got int
 		var rerr error
 		if d.rem < wantBytes {
@@ -126,12 +190,16 @@ func (d *Reader) ReadFrames(ctx context.Context, dst []float32) (n int, err erro
 			})
 		}
 		avail := d.rem + got
-		k := avail / bytesPerFrm
+		k := min(avail, wantBytes) / bytesPerFrm
 		if k > 0 {
-			decode16LE(dst[:k*channels], d.raw[:k*bytesPerFrm])
-			dst = dst[k*channels:]
-			n += k
-			d.pos += int64(k)
+			if d.skip > 0 {
+				d.skip -= int64(k)
+			} else {
+				decode16LE(dst[:k*channels], d.raw[:k*bytesPerFrm])
+				dst = dst[k*channels:]
+				n += k
+				d.pos += int64(k)
+			}
 			left := avail - k*bytesPerFrm
 			if left > 0 {
 				copy(d.raw[:left], d.raw[k*bytesPerFrm:avail])
@@ -150,7 +218,7 @@ func (d *Reader) ReadFrames(ctx context.Context, dst []float32) (n int, err erro
 			d.err = classifyErr(rerr)
 			return n, d.err
 		}
-		if k == 0 && got == 0 {
+		if k == 0 && got == 0 && d.rem < wantBytes {
 			d.frames = d.pos
 			d.atEOF = true
 			d.err = io.EOF
@@ -159,6 +227,31 @@ func (d *Reader) ReadFrames(ctx context.Context, dst []float32) (n int, err erro
 	}
 	return n, nil
 }
+
+// ends reports whether a stream has nothing after its padding. If it has more,
+// the padding is kept for reading and the stream goes on.
+func (d *Reader) ends() bool {
+	d.cut = -1
+	size := int(d.tail)*bytesPerFrm + 1
+	for d.rem < size {
+		var got int
+		err := safeCall(func() error {
+			var e error
+			got, e = d.dec.Read(d.raw[d.rem:size])
+			return e
+		})
+		d.rem += got
+		if err != nil || got == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// preroll is how many frames are decoded and left out before the target of a
+// seek. An MPEG frame may use data from the ones before it, up to 511 bytes
+// back, which is many frames at a low bitrate. Without them it decodes to noise.
+const preroll = 32 * 1152
 
 // SeekFrame implements ggau.Seeker. A frame past the end moves to the end. It
 // fails with ErrUnsupported if the underlying reader cannot seek.
@@ -173,14 +266,17 @@ func (d *Reader) SeekFrame(ctx context.Context, target int64) error {
 		return errors.New("mp3: seek to a negative frame")
 	}
 	d.rem = 0
+	d.skip = 0
 	d.err = nil
 	if d.frames >= 0 && target >= d.frames {
 		d.pos = d.frames
 		d.atEOF = true
 		return nil
 	}
+	at := d.start + target
+	from := max(0, at-preroll)
 	err := safeCall(func() error {
-		_, e := d.dec.Seek(target*bytesPerFrm, io.SeekStart)
+		_, e := d.dec.Seek(from*bytesPerFrm, io.SeekStart)
 		return e
 	})
 	if err != nil {
@@ -191,6 +287,7 @@ func (d *Reader) SeekFrame(ctx context.Context, target int64) error {
 		d.err = classifyErr(err)
 		return d.err
 	}
+	d.skip = at - from
 	d.pos = target
 	d.atEOF = false
 	return nil
