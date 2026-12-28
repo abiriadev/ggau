@@ -1,6 +1,6 @@
 // Package opus decodes Ogg Opus audio files (RFC 7845). A Reader implements
-// ggau.Source, ggau.Seeker and ggau.Sized. It handles one or two channels only,
-// and of files joined into one it reads the first.
+// ggau.Source, ggau.Seeker and ggau.Sized. It mixes files of 3 to 8 channels to
+// two, and of files joined into one it reads the first.
 package opus
 
 import (
@@ -13,7 +13,6 @@ import (
 	"math"
 
 	"github.com/ggstaxx/ggau"
-	"github.com/pion/opus"
 )
 
 var (
@@ -61,7 +60,7 @@ type Reader struct {
 
 	packets packets
 	last    bool // no more pages
-	dec     opus.Decoder
+	dec     *streams
 	granule int64     // of the next packet
 	gap     int64     // frames lost before it
 	from    int64     // granule of the next frame to return
@@ -96,9 +95,6 @@ func NewReader(r io.Reader) (*Reader, error) {
 	}
 	skip, err := d.readHeaders(ctx)
 	if err != nil {
-		return nil, classifyErr(err)
-	}
-	if d.dec, err = opus.NewDecoderWithOutput(rate, d.format.Channels); err != nil {
 		return nil, classifyErr(err)
 	}
 	d.pcm = make([]float32, maxFrames*d.format.Channels)
@@ -143,7 +139,7 @@ func (d *Reader) readHeaders(ctx context.Context) (skip int64, err error) {
 		}
 		if len(p.body) >= 8 && string(p.body[:8]) == "OpusHead" {
 			d.serial = p.serial
-			if skip, err = d.parseHead(p.body); err != nil {
+			if skip, err = d.parseHead(p.first()); err != nil {
 				return 0, err
 			}
 			break
@@ -188,18 +184,36 @@ func (d *Reader) parseHead(b []byte) (skip int64, err error) {
 	if ch == 0 {
 		return 0, invalid("no channels")
 	}
-	if ch > 2 {
-		return 0, unsupported("%d channels, more than two", ch)
-	}
+	count, coupled, mapping := 1, ch-1, []byte{0, 1}[:min(ch, 2)]
 	switch family := b[18]; {
-	case family == 0:
-	case family == 1 && len(b) >= 21+ch && b[19] == 1 && int(b[20]) == ch-1 &&
-		b[21] == 0 && int(b[20+ch]) == ch-1:
-		// The same, spelled out.
-	default:
+	case family > 1:
 		return 0, unsupported("channel mapping %d", family)
+	case family == 0 && ch > 2 || ch > 8:
+		return 0, invalid("%d channels in mapping %d", ch, family)
+	case family == 1:
+		if len(b) < 21+ch {
+			return 0, invalid("short header")
+		}
+		count, coupled, mapping = int(b[19]), int(b[20]), b[21:21+ch]
+		if count == 0 || coupled > count {
+			return 0, invalid("%d streams, %d of them of two channels", count, coupled)
+		}
+		if count+coupled > 255 {
+			return 0, invalid("%d decoded channels", count+coupled)
+		}
+		if count > maxStreams {
+			return 0, unsupported("%d streams, more than %d", count, maxStreams)
+		}
+		for _, at := range mapping {
+			if at != 255 && int(at) >= count+coupled {
+				return 0, invalid("no channel %d", at)
+			}
+		}
 	}
-	d.format = ggau.Format{SampleRate: rate, Channels: ch}
+	if d.dec, err = newStreams(count, coupled, mapping); err != nil {
+		return 0, err
+	}
+	d.format = ggau.Format{SampleRate: rate, Channels: d.dec.channels}
 	db := float64(int16(binary.LittleEndian.Uint16(b[16:]))) / 256
 	d.gain = float32(math.Pow(10, db/20))
 	return int64(binary.LittleEndian.Uint16(b[10:])), nil
@@ -413,7 +427,7 @@ func (d *Reader) decode(ctx context.Context) error {
 		n := int(min(d.gap, maxFrames))
 		if d.gap -= int64(n); d.gap == 0 {
 			// What the decoder remembers is from before.
-			if err := d.dec.Init(rate, d.format.Channels); err != nil {
+			if err := d.dec.reset(); err != nil {
 				return err
 			}
 		}
@@ -431,15 +445,11 @@ func (d *Reader) decode(ctx context.Context) error {
 	ch := d.format.Channels
 	pcm := d.pcm[:n*ch]
 	err := safeCall(func() error {
-		got, err := d.dec.DecodeToFloat32(packet, d.pcm)
-		if err == nil && got != n {
-			err = invalid("packet of %d frames has %d", n, got)
-		}
-		return err
+		return d.dec.decode(packet, n, d.pcm)
 	})
 	if err != nil {
 		clear(pcm)
-		if err := d.dec.Init(rate, ch); err != nil {
+		if err := d.dec.reset(); err != nil {
 			return err
 		}
 	}
@@ -553,7 +563,7 @@ func (d *Reader) jump(ctx context.Context, to int64) error {
 		d.packets.add(p)
 		d.packets.queue, d.packets.lost = nil, false
 	}
-	return d.dec.Init(rate, d.format.Channels)
+	return d.dec.reset()
 }
 
 // pageFrom returns the first page of the stream in [from, to) that has a

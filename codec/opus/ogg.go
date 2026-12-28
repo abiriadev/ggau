@@ -12,8 +12,11 @@ const (
 	pageHeader = 27
 	// maxPage is the size of the largest Ogg page.
 	maxPage = pageHeader + 255 + 255*255
-	// maxPacket is the size of the largest Opus packet: 48 frames.
-	maxPacket = 48*1275 + 100
+	// maxStreams is how many Opus streams a packet may have: one for each of
+	// the 8 channels.
+	maxStreams = 8
+	// maxPacket is the size of the largest packet: 48 frames in each stream.
+	maxPacket = maxStreams * (48*1275 + 100)
 )
 
 // Flags of a page.
@@ -32,6 +35,18 @@ type page struct {
 	serial, seq uint32
 	lacing      []byte
 	body        []byte
+}
+
+// first is the first packet in the page, or what of it is there.
+func (p page) first() []byte {
+	size := 0
+	for _, n := range p.lacing {
+		size += int(n)
+		if n < 255 {
+			break
+		}
+	}
+	return p.body[:size]
 }
 
 // pages reads the pages of a file.
