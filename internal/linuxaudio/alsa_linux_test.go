@@ -54,6 +54,11 @@ func (f *fakePCM) lib() *alsaLib {
 		},
 		close: count(&f.closes), prepare: count(&f.prepares), drop: count(&f.drops), start: ok,
 		resume: func(uintptr) int32 {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.resume) == 0 {
+				return 0
+			}
 			r := f.resume[0]
 			f.resume = f.resume[1:]
 			return r
