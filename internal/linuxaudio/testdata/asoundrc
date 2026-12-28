@@ -1,0 +1,30 @@
+# ALSA devices for the tests: none needs hardware. Copied to $HOME by
+# pulse-test.sh.
+pcm.gg_null {
+	type null
+	hint { show on description "Null for tests" }
+}
+pcm.gg_file {
+	type plug
+	slave.pcm {
+		type file
+		slave.pcm null
+		file {
+			@func concat
+			strings [ { @func getenv vars [ HOME ] default "/tmp" } "/out.raw" ]
+		}
+		format raw
+	}
+}
+# Through libasound's PulseAudio plugin these have real timing.
+pcm.gg_out {
+	type pulse
+	device "out"
+}
+pcm.gg_in {
+	type pulse
+	device "out.monitor"
+}
+pcm.!default {
+	type pulse
+}
