@@ -119,7 +119,7 @@ func TestRecordReopens(t *testing.T) {
 		w := ggautest.NewWorld()
 		w.AddMicrophone("b")
 		log := newEventLog()
-		eng := w.Engine(ggau.Config{OnEvent: log.add})
+		eng := log.of(w.Engine(ggau.Config{}))
 		defer eng.Close()
 		s := &sink{}
 		r := record(t, eng, s, ggau.RecordConfig{})
@@ -156,7 +156,7 @@ func TestNamedMicrophoneVanishes(t *testing.T) {
 	w := ggautest.NewWorld()
 	w.AddMicrophone("usb")
 	log := newEventLog()
-	eng := w.Engine(ggau.Config{OnEvent: log.add})
+	eng := log.of(w.Engine(ggau.Config{}))
 	defer eng.Close()
 	s := &sink{}
 	r := record(t, eng, s, ggau.RecordConfig{Device: "usb"})
@@ -164,6 +164,10 @@ func TestNamedMicrophoneVanishes(t *testing.T) {
 	w.Remove("usb")
 	if e := want[ggau.DeviceLost](t, log); e.Origin != any(r) || e.Device != "usb" {
 		t.Fatalf("%+v", e)
+	}
+	<-r.Done() // the sink is closed without Stop
+	if !errors.Is(r.Err(), ggau.ErrNoDevice) || s.closes != 1 {
+		t.Fatal(r.Err(), s.closes)
 	}
 	w.AdvanceFrames(960)
 	stats, err := r.Stop()
@@ -175,7 +179,7 @@ func TestNamedMicrophoneVanishes(t *testing.T) {
 func TestRecordErrors(t *testing.T) {
 	w := ggautest.NewWorld()
 	log := newEventLog()
-	eng := w.Engine(ggau.Config{OnEvent: log.add})
+	eng := log.of(w.Engine(ggau.Config{}))
 	defer eng.Close()
 	try := func(s *sink, c ggau.RecordConfig, want error) {
 		t.Helper()
@@ -212,7 +216,7 @@ func TestRecordErrors(t *testing.T) {
 	}}
 	r := record(t, eng, s, ggau.RecordConfig{})
 	w.AdvanceFrames(5 * 480)
-	if e := want[ggau.SinkFailed](t, log); e.Err != errBroken || e.Sink != ggau.Sink(s) || e.Origin != any(r) {
+	if e := want[ggau.SinkFailed](t, log); e.Err != errBroken || e.Recorder != r {
 		t.Fatalf("%+v", e)
 	}
 	stats, err := r.Stop()
@@ -319,4 +323,33 @@ func TestCloseDiscards(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestTee(t *testing.T) {
+	w := ggautest.NewWorld()
+	eng := w.Engine(ggau.Config{})
+	defer eng.Close()
+	n := 0
+	a := &sink{before: func(ggau.Block) error {
+		if n++; n == 3 {
+			return errBroken
+		}
+		return nil
+	}}
+	b := &sink{}
+	r := record(t, eng, ggau.Tee(a, b), ggau.RecordConfig{})
+	in := count(1, 4800)
+	w.Microphone("").Feed(in)
+	w.AdvanceFrames(5 * 480)
+	<-r.Done()
+	if !errors.Is(r.Err(), errBroken) || a.closes != 1 || b.closes != 1 {
+		t.Fatal(r.Err(), a.closes, b.closes)
+	}
+	same(t, "the one that failed", a.samples, in[:960])
+	same(t, "the other", b.samples, in[:1440])
+
+	a, b = &sink{starting: func() error { return errBroken }}, &sink{}
+	if _, err := eng.Record(ctx, ggau.Tee(a, b), ggau.RecordConfig{}); !errors.Is(err, errBroken) || a.closes != 1 || b.closes != 1 {
+		t.Fatal(err, a.closes, b.closes)
+	}
 }

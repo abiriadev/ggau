@@ -24,15 +24,14 @@ const (
 type EchoState int
 
 const (
-	EchoUnknown     EchoState = iota // the system does not tell
+	EchoUnknown     EchoState = iota // the system does not tell, or the session has ended
 	EchoUnavailable                  // it cannot, with these devices
-	EchoDisabled
-	// EchoOn means that the system says it cancels echo. How well is not known.
-	EchoOn
+	EchoInactive                     // it could, but does not
+	EchoActive                       // it says that it cancels echo; how well is not known
 )
 
 func (s EchoState) String() string {
-	return [...]string{"unknown", "unavailable", "disabled", "on"}[s]
+	return [...]string{"unknown", "unavailable", "inactive", "active"}[s]
 }
 
 // SessionConfig configures a call.
@@ -78,9 +77,10 @@ type Session struct {
 	mu      sync.Mutex
 	duplex  driver.Duplex // link goroutine only writes
 	polled  time.Time     // link goroutine only
-	taps    atomic.Pointer[[]*tap]
-	closed  bool
+	recs    atomic.Pointer[[]*Recorder]
+	why     error // what ended it, once something has
 	quit    chan struct{}
+	done    chan struct{}
 	filling sync.Mutex    // held by the mixer goroutine while it adds to out
 	mixing  chan struct{} // closed when the mixer goroutine is gone
 	once    sync.Once
@@ -91,16 +91,16 @@ type Session struct {
 func (e *Engine) OpenSession(ctx context.Context, c SessionConfig) (*Session, error) {
 	s := &Session{
 		eng: e, cfg: c, mixer: newMixer(e.sync), lower: func() {},
-		quit: make(chan struct{}), mixing: make(chan struct{}),
+		quit: make(chan struct{}), done: make(chan struct{}), mixing: make(chan struct{}),
 	}
-	s.taps.Store(&[]*tap{})
+	s.recs.Store(&[]*Recorder{})
 	s.out.init()
 	s.mixer.kick = func() { signal(s.mixer.fed) }
 	s.mixer.fed = make(chan struct{}, 1)
 	s.mixer.lag = s.lag
 	s.link = newLink(e, s, []use{
 		{kind: driver.Input, id: c.Input}, {kind: driver.Output, id: c.Output},
-	}, hooks{open: s.open, tick: s.tick, flow: s.flow})
+	}, hooks{open: s.open, tick: s.tick, flow: s.flow, gone: s.die})
 	if !c.KeepProcs {
 		s.lower = procs.raise()
 	}
@@ -168,6 +168,9 @@ func (s *Session) flow(on bool) {
 	if !on {
 		s.duplex = nil
 		s.inLevel.clear()
+		for _, r := range *s.recs.Load() {
+			r.level.clear()
+		}
 	}
 	s.filling.Lock() // or old audio could follow after empty
 	s.mixer.flow(on)
@@ -202,11 +205,11 @@ func (s *Session) capture(c driver.Captured, epoch int) {
 	if c.Gap > 0 {
 		s.lost.Add(c.Gap)
 	}
-	taps := *s.taps.Load()
+	recs := *s.recs.Load()
 	muted := s.muted.Load()
 	if !muted && s.mute == 0 {
-		for _, t := range taps {
-			t.push(c, epoch)
+		for _, r := range recs {
+			r.push(c, epoch)
 		}
 		return
 	}
@@ -222,8 +225,8 @@ func (s *Session) capture(c driver.Captured, epoch int) {
 			out[i] = v * float32(rampFrames-s.mute) / rampFrames
 		}
 		c.Samples = out
-		for _, t := range taps {
-			t.push(c, epoch)
+		for _, r := range recs {
+			r.push(c, epoch)
 		}
 		if in = in[n:]; len(in) == 0 {
 			return
@@ -235,41 +238,45 @@ func (s *Session) capture(c driver.Captured, epoch int) {
 	}
 }
 
-// Capture sends the microphone to sink, as 48 kHz mono, until the session is
-// closed. A session can have several sinks, which do not affect each other. It
-// returns the error of the sink's Start. The sink is the session's from here
-// on and closed exactly once.
-func (s *Session) Capture(sink Sink) error {
-	t := newTap(sink, Format{SampleRate: rate, Channels: 1}, s.eng.syncGate(), nil)
-	t.fail = func(err error) {
-		s.remove(t)
-		s.eng.events.emit(SinkFailed{Origin: s, Sink: sink, Err: err})
+// Record writes the microphone to sink, as 48 kHz mono, until the recorder is
+// stopped or the session ends. It is how a call gets its audio, and a session
+// can have several recorders, which do not affect each other. ctx only limits
+// the wait for the sink's Start. The sink is the recorder's from here on and
+// closed exactly once, even if Record fails.
+func (s *Session) Record(ctx context.Context, sink Sink) (*Recorder, error) {
+	r := newRecorder(s.eng, sink, Format{SampleRate: rate, Channels: 1})
+	r.call = s
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(s.link.ctx, cancel)()
+	err := r.begin(ctx)
+	if why := s.add(r, err == nil); why != nil {
+		err = why
 	}
-	if err := t.begin(s.link.ctx); err != nil {
-		t.leave()
-		if s.link.ctx.Err() != nil {
-			err = ErrClosed
-		}
-		return fmt.Errorf("capture: %w", err)
+	if err != nil {
+		r.discard()
+		r.tap.leave()
+		return nil, fmt.Errorf("record: %w", err)
 	}
-	s.mu.Lock()
-	if !s.closed {
-		ts := append(slices.Clone(*s.taps.Load()), t)
-		s.taps.Store(&ts)
-		s.mu.Unlock()
-		return nil
-	}
-	s.mu.Unlock()
-	t.discard()
-	t.leave()
-	return fmt.Errorf("capture: %w", ErrClosed)
+	return r, nil
 }
 
-func (s *Session) remove(t *tap) {
+// add makes r receive audio if it started, unless the session has ended.
+func (s *Session) add(r *Recorder, started bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ts := slices.DeleteFunc(slices.Clone(*s.taps.Load()), func(o *tap) bool { return o == t })
-	s.taps.Store(&ts)
+	if s.why == nil && started {
+		rs := append(slices.Clone(*s.recs.Load()), r)
+		s.recs.Store(&rs)
+	}
+	return s.why
+}
+
+func (s *Session) remove(r *Recorder) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rs := slices.DeleteFunc(slices.Clone(*s.recs.Load()), func(o *Recorder) bool { return o == r })
+	s.recs.Store(&rs)
 }
 
 // NewPlayer returns a paused player on the session's output, whose sound the
@@ -278,7 +285,7 @@ func (s *Session) NewPlayer(src Source, opts ...PlayerOption) *Player {
 	return newPlayer(s.mixer, src, opts)
 }
 
-// SetMuted replaces what the sinks receive by silence. The microphone and echo
+// SetMuted replaces what recorders receive by silence. The microphone and echo
 // cancellation keep running, and InputLevel still shows what they hear.
 func (s *Session) SetMuted(m bool) { s.muted.Store(m) }
 
@@ -305,29 +312,70 @@ func (s *Session) Stats() SessionStats {
 	}
 }
 
-// Close ends the session with its players and gives sinks a moment to take
-// what was captured before closing them.
+// Done is closed when the session has ended, by Close or because its devices
+// are gone for good, and its players and recorders with it.
+func (s *Session) Done() <-chan struct{} { return s.done }
+
+// Err tells why the session ended: ErrClosed if it was closed, or why the
+// devices stopped. It is nil until Done is closed.
+func (s *Session) Err() error {
+	if !isClosed(s.done) {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.why
+}
+
+// Close ends the session with its players and gives the sinks of recorders a
+// moment to take what was captured before closing them.
 func (s *Session) Close() error {
+	s.end(ErrClosed)
+	return nil
+}
+
+// die runs on the link's goroutine, which end waits for.
+func (s *Session) die(err error) {
+	err = fmt.Errorf("session: %w", err)
+	s.settle(err)
+	go s.end(err)
+}
+
+// settle fixes the reason for the end. From then on nothing can be added.
+func (s *Session) settle(why error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.why == nil {
+		s.why = why
+	}
+	return s.why
+}
+
+func (s *Session) end(why error) {
 	s.once.Do(func() {
+		why = s.settle(why)
 		s.mu.Lock()
-		s.closed = true
-		taps := *s.taps.Load()
-		s.taps.Store(&[]*tap{})
+		recs := *s.recs.Swap(&[]*Recorder{})
 		s.mu.Unlock()
-		for _, t := range taps {
-			t.finish()
+		var gone error // closing the session is a normal end for a recorder
+		if why != ErrClosed {
+			gone = why
+		}
+		for _, r := range recs {
+			r.finish(gone)
 		}
 		s.link.cancel()
-		s.mixer.close()
+		s.mixer.close(why)
 		<-s.link.done
 		close(s.quit)
 		<-s.mixing
-		for _, t := range taps {
-			t.leave()
-			t.discard()
+		for _, r := range recs {
+			r.tap.leave()
+			r.discard()
 		}
+		s.echo.Store(int64(EchoUnknown))
 		s.lower()
 		s.eng.disown(s)
+		close(s.done)
 	})
-	return nil
 }

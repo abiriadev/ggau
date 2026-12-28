@@ -17,7 +17,7 @@ func TestDevices(t *testing.T) {
 	w := ggautest.NewWorld()
 	w.AddMicrophone("usb")
 	log := newEventLog()
-	eng := w.Engine(ggau.Config{OnEvent: log.add})
+	eng := log.of(w.Engine(ggau.Config{}))
 	defer eng.Close()
 	ds, err := eng.Devices(context.Background(), ggau.Input)
 	if err != nil || len(ds) != 2 || !ds[0].Default || ds[1].Default || ds[1].ID != "usb" || ds[1].Kind != ggau.Input {
@@ -51,7 +51,7 @@ func TestPlaybackMoves(t *testing.T) {
 			w.SetNotify(!c.quiet)
 			w.AddSpeaker("b")
 			log := newEventLog()
-			eng := w.Engine(ggau.Config{OnEvent: log.add})
+			eng := log.of(w.Engine(ggau.Config{}))
 			defer eng.Close()
 			in := count(1, 20000)
 			p := eng.NewPlayer(clip(t, in, mono).Source())
@@ -112,7 +112,7 @@ func TestNamedOutputVanishes(t *testing.T) {
 	w := ggautest.NewWorld()
 	w.AddSpeaker("usb")
 	log := newEventLog()
-	eng := w.Engine(ggau.Config{OnEvent: log.add, Output: "usb"})
+	eng := log.of(w.Engine(ggau.Config{Output: "usb"}))
 	defer eng.Close()
 	in := count(1, 20000)
 	p := eng.NewPlayer(clip(t, in, mono).Source())
@@ -159,7 +159,7 @@ func TestIdleOutputNoticesNothing(t *testing.T) {
 		w := ggautest.NewWorld()
 		w.AddSpeaker("usb")
 		log := newEventLog()
-		eng := w.Engine(ggau.Config{OnEvent: log.add, Output: "usb"})
+		eng := log.of(w.Engine(ggau.Config{Output: "usb"}))
 		defer eng.Close()
 		eng.Play(clip(t, constant(0.5, 100), mono))
 		w.Run(time.Second)
@@ -181,7 +181,7 @@ func TestOutputCannotOpen(t *testing.T) {
 	w := ggautest.NewWorld()
 	w.FailOpens(ggau.ErrUnsupported)
 	log := newEventLog()
-	eng := w.Engine(ggau.Config{OnEvent: log.add})
+	eng := log.of(w.Engine(ggau.Config{}))
 	defer eng.Close()
 	c := clip(t, constant(0.5, 5000), mono)
 	eng.Play(c)
@@ -198,7 +198,7 @@ func TestBackoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := ggautest.NewWorld()
 		log := newEventLog()
-		eng := w.AsyncEngine(ggau.Config{OnEvent: log.add})
+		eng := log.of(w.AsyncEngine(ggau.Config{}))
 		defer eng.Close()
 		w.FailOpens(ggau.ErrBusy, ggau.ErrBusy, ggau.ErrBusy, errBroken)
 		begin := time.Now()
@@ -265,8 +265,8 @@ func TestEventsInOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := ggautest.NewWorld()
 		var got []string
-		var eng *ggau.Engine
-		eng = w.AsyncEngine(ggau.Config{OnEvent: func(e ggau.Event) {
+		eng := w.AsyncEngine(ggau.Config{})
+		eng.Subscribe(func(e ggau.Event) {
 			switch e := e.(type) {
 			case ggau.StreamError:
 				got = append(got, e.Err.Error())
@@ -277,7 +277,7 @@ func TestEventsInOrder(t *testing.T) {
 					eng.Close() // allowed in here
 				}
 			}
-		}})
+		})
 		p := eng.NewPlayer(endless(0.5))
 		p.Play()
 		synctest.Wait()
@@ -302,7 +302,7 @@ func TestLiveDropsWhatPiledUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := ggautest.NewWorld()
 		log := newEventLog()
-		eng := w.AsyncEngine(ggau.Config{OnEvent: log.add})
+		eng := log.of(w.AsyncEngine(ggau.Config{}))
 		defer eng.Close()
 		src := &live{ahead: 20 * ms}
 		p := eng.NewPlayer(src)
@@ -341,4 +341,36 @@ func TestClosedEngine(t *testing.T) {
 	if _, err := eng.OpenSession(context.Background(), ggau.SessionConfig{}); !errors.Is(err, ggau.ErrClosed) {
 		t.Fatal(err)
 	}
+}
+
+func TestSubscribe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := ggautest.NewWorld()
+		eng := w.AsyncEngine(ggau.Config{})
+		var a, b int
+		var cancelA func()
+		cancelA = eng.Subscribe(func(ggau.Event) {
+			a++
+			cancelA() // allowed in here
+		})
+		hold := make(chan struct{})
+		eng.Subscribe(func(ggau.Event) { <-hold }) // holds up nobody else
+		cancelB := eng.Subscribe(func(ggau.Event) { b++ })
+		eng.Devices(ctx, ggau.Output)
+		for i, name := range []string{"x", "y", "z"} {
+			if i == 2 {
+				cancelB()
+				cancelB()
+			}
+			w.AddSpeaker(name)
+			time.Sleep(time.Second)
+			synctest.Wait()
+		}
+		if a != 1 || b != 2 {
+			t.Fatal(a, b)
+		}
+		eng.Close()
+		eng.Subscribe(func(ggau.Event) { t.Error("event after Close") })()
+		close(hold)
+	})
 }

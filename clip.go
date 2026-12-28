@@ -116,6 +116,8 @@ func (s *clipSource) ReadFrames(_ context.Context, dst []float32) (int, error) {
 	return n / s.clip.channels, nil
 }
 
+func (s *clipSource) CanSeek() bool { return true }
+
 func (s *clipSource) SeekFrame(_ context.Context, frame int64) error {
 	s.pos = int(min(max(frame, 0), int64(s.clip.frames()))) * s.clip.channels
 	return nil

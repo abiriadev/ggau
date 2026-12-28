@@ -331,7 +331,7 @@ func (w *World) HoldOpens() (release func()) {
 }
 
 // SetEcho sets the state that sessions report from now on. The default is
-// ggau.EchoOn, unless a session turns echo cancellation off.
+// ggau.EchoActive, unless a session turns echo cancellation off.
 func (w *World) SetEcho(s ggau.EchoState) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

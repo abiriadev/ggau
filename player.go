@@ -33,16 +33,15 @@ type Player struct {
 	bus  *Bus
 	form Format
 
-	seeker   Seeker        // nil if the source cannot seek
-	sized    Sized         // nil if it does not know its length
-	live     bool          // follow real time
-	ahead    int           // frames to read ahead, if live
-	oneShot  bool          // made by Engine.Play
-	wake     chan struct{} // for the goroutine that reads src
-	fed      chan struct{} // closed when that goroutine is gone
-	launched bool
+	seeker  Seeker        // nil if the source cannot seek
+	sized   Sized         // nil if it does not know its length
+	live    bool          // follow real time
+	ahead   int           // frames to read ahead, if live
+	oneShot bool          // made by Engine.Play
+	wake    chan struct{} // for the goroutine that reads src
 
 	mu     sync.Mutex
+	fed    chan struct{} // closed when that goroutine is gone; nil if there is none
 	state  PlayerState
 	err    error
 	done   chan struct{}
@@ -78,8 +77,8 @@ type control struct {
 // PlayerOption adjusts a player when it is made.
 type PlayerOption func(*Player)
 
-// On puts the player on a bus.
-func On(b *Bus) PlayerOption { return func(p *Player) { p.bus = b } }
+// OnBus puts the player on a bus.
+func OnBus(b *Bus) PlayerOption { return func(p *Player) { p.bus = b } }
 
 // WithVolume sets the volume to start with. 1 is unchanged.
 func WithVolume(v float64) PlayerOption {
@@ -89,7 +88,7 @@ func WithVolume(v float64) PlayerOption {
 func newPlayer(m *mixer, src Source, opts []PlayerOption) *Player {
 	p := &Player{
 		m: m, src: src,
-		wake: make(chan struct{}, 1), fed: make(chan struct{}), done: make(chan struct{}),
+		wake: make(chan struct{}, 1), done: make(chan struct{}),
 	}
 	p.base, p.shutup = context.WithCancel(context.Background())
 	p.ctx, p.cancel = context.WithCancel(p.base)
@@ -97,7 +96,9 @@ func newPlayer(m *mixer, src Source, opts []PlayerOption) *Player {
 	p.length.Store(-1)
 	if src != nil {
 		p.form = src.Format()
-		p.seeker, _ = src.(Seeker)
+		if s, ok := src.(Seeker); ok && s.CanSeek() {
+			p.seeker = s
+		}
 		p.sized, _ = src.(Sized)
 		if l, ok := src.(Live); ok {
 			p.live, p.ahead = true, max(chunk, int(toFrames(l.MaxReadAhead())))
@@ -156,23 +157,46 @@ func (p *Player) Play() {
 	p.m.add(p)
 }
 
-// launch starts the goroutine that reads the source.
+// launch starts the goroutine that reads the source, unless it runs. It ends
+// with the player and is started again if the player is.
 func (p *Player) launch() bool {
-	if p.launched || p.oneShot {
+	if p.fed != nil || p.oneShot {
 		return true
 	}
 	err := p.form.check()
-	if err == nil && !p.m.register(p) {
-		err = ErrClosed
+	if err == nil {
+		err = p.m.register(p)
 	}
 	if err != nil {
 		p.end(err)
 		return false
 	}
-	p.launched = true
+	p.fed = make(chan struct{})
 	go p.feed()
 	return true
 }
+
+// retire ends the goroutine that reads the source if the player is over.
+func (p *Player) retire() bool {
+	if p.state != Ended && p.state != Closed {
+		return false
+	}
+	p.m.unregister(p)
+	close(p.fed)
+	p.fed = nil
+	return true
+}
+
+// reader returns a channel that is closed when the source is no longer used,
+// or nil if it is not used now.
+func (p *Player) reader() <-chan struct{} {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.fed
+}
+
+// CanSeek reports whether Seek works, which depends on the source.
+func (p *Player) CanSeek() bool { return p.seeker != nil }
 
 // Pause fades out within a few milliseconds and keeps the position. A live
 // source goes on being read, so that it is current when Play resumes it.
@@ -190,9 +214,9 @@ func (p *Player) pause() {
 	}
 }
 
-// Seek moves to a time in the source and drops what was read before. It
-// returns at once: if the source then fails to seek, the player ends with that
-// error. After the end, Seek makes the player ready to Play again, with a new
+// Seek moves to a time in the source and drops what was read before. If the
+// source cannot seek it returns ErrNotSeekable and changes nothing. It returns
+// at once: if the source then fails to seek, the player ends with that error. After the end, Seek makes the player ready to Play again, with a new
 // Done channel.
 func (p *Player) Seek(d time.Duration) error {
 	p.mu.Lock()
@@ -282,7 +306,7 @@ func (p *Player) State() PlayerState {
 
 // Done is closed when the last of the source has been heard, when the player
 // fails and when it is closed. It is not closed by trouble with the device,
-// which goes to Config.OnEvent.
+// which Engine.Subscribe tells of, unless that ends the player's session.
 func (p *Player) Done() <-chan struct{} {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -290,7 +314,7 @@ func (p *Player) Done() <-chan struct{} {
 }
 
 // Err tells why the player ended: nil after the end of the source, ErrClosed
-// if it was closed before, or the source's error.
+// if it was closed before, the source's error, or what ended its session.
 func (p *Player) Err() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -301,26 +325,24 @@ func (p *Player) Err() error {
 // returns, the source is no longer used, unless the source ignored its
 // canceled context.
 func (p *Player) Close() error {
-	p.shut()
-	p.mu.Lock()
-	launched := p.launched
-	p.mu.Unlock()
-	if launched {
+	p.shut(ErrClosed)
+	if fed := p.reader(); fed != nil {
 		limit := time.NewTimer(grace)
 		defer limit.Stop()
 		select {
-		case <-p.fed:
+		case <-fed:
 		case <-limit.C:
 		}
 	}
 	return nil
 }
 
-func (p *Player) shut() {
+// shut closes the player, for the reason why.
+func (p *Player) shut(why error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.state != Closed {
-		p.end(ErrClosed)
+		p.end(why)
 		p.state = Closed
 		p.shutup()
 		p.nudge()

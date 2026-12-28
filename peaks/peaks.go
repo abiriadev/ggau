@@ -286,8 +286,8 @@ func (p *Peaks) Resolution() int { return p.res }
 // Frames is the length covered so far. It grows by whole buckets until Close.
 func (p *Peaks) Frames() int64 { return p.frames.Load() }
 
-// Done reports whether the Peaks is complete and will not grow any more.
-func (p *Peaks) Done() bool { return p.closed.Load() }
+// Complete reports whether the Peaks is complete and will not grow any more.
+func (p *Peaks) Complete() bool { return p.closed.Load() }
 
 // Read divides the frames from from up to to into len(dst) columns of equal
 // width and fills in the peak of each, for one channel or for Mix. A bucket on

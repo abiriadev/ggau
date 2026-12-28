@@ -29,8 +29,6 @@ type feeder struct {
 }
 
 func (p *Player) feed() {
-	defer close(p.fed)
-	defer p.m.unregister(p)
 	f := &feeder{
 		p:    p,
 		conv: newConverter(p.form.Channels, p.form.SampleRate, rate),
@@ -38,9 +36,9 @@ func (p *Player) feed() {
 	}
 	for {
 		p.mu.Lock()
-		c, ctx, closed := p.ctl.Load(), p.ctx, p.state == Closed
+		c, ctx, over := p.ctl.Load(), p.ctx, p.retire()
 		p.mu.Unlock()
-		if closed {
+		if over {
 			return
 		}
 		if f.seg == nil || f.seg.gen != c.gen {

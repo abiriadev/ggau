@@ -35,7 +35,7 @@ func Build(ctx context.Context, src ggau.Source, cfg Config) *Job {
 }
 
 // Peaks is what has been built so far. It may be read at once. After an error
-// or Cancel it keeps the part that was read, and its Done stays false.
+// or Cancel it keeps the part that was read, and its Complete stays false.
 func (j *Job) Peaks() *Peaks { return j.peaks }
 
 // Progress is the number of frames read and, if the source knows it, the total.

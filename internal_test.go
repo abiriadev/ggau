@@ -70,7 +70,7 @@ func TestCallbacksDoNotAllocate(t *testing.T) {
 	m.kick = func() {} // no device
 	m.fed = make(chan struct{}, 1)
 	m.flow(true)
-	p := e.NewPlayer(c.Source(), On(bus))
+	p := e.NewPlayer(c.Source(), OnBus(bus))
 	p.Play()
 	e.Play(c, WithVolume(0.5))
 	for p.seg.Load() == nil || p.seg.Load().waiting(0) < readAhead {
@@ -93,11 +93,11 @@ func TestCallbacksDoNotAllocate(t *testing.T) {
 
 	s := &Session{eng: e, mixer: newMixer(false)}
 	s.out.init()
-	taps := []*tap{
-		newTap(nil, Format{SampleRate: rate, Channels: 1}, nil, nil),
-		newTap(nil, Format{SampleRate: 16000, Channels: 1}, nil, nil),
+	recs := []*Recorder{
+		newRecorder(e, nil, Format{SampleRate: rate, Channels: 1}),
+		newRecorder(e, nil, Format{SampleRate: 16000, Channels: 1}),
 	}
-	s.taps.Store(&taps)
+	s.recs.Store(&recs)
 	in := driver.Captured{Samples: make([]float32, 512), Time: time.Now(), Gap: 1}
 	if a := testing.AllocsPerRun(200, func() { // overflows on the way
 		s.muted.Store(n%7 < 3)
@@ -161,7 +161,7 @@ func TestBusesAreForgotten(t *testing.T) {
 	bus := e.NewBus("bus")
 	out := make([]float32, 2*480)
 	play := func(b *Bus) {
-		e.Play(c, On(b))
+		e.Play(c, OnBus(b))
 		m.mix(out)
 	}
 	rest := func() {
@@ -194,6 +194,7 @@ func TestBusesAreForgotten(t *testing.T) {
 func TestNothingOldAfterStop(t *testing.T) {
 	s := &Session{mixer: newMixer(false)}
 	s.mixer.fed = make(chan struct{}, 1)
+	s.recs.Store(&[]*Recorder{})
 	s.out.init()
 	quit := make(chan struct{})
 	mixing := make(chan struct{})

@@ -1,8 +1,11 @@
 package ggau
 
-import "sync"
+import (
+	"slices"
+	"sync"
+)
 
-// Event is what Config.OnEvent receives: [DevicesChanged], [DeviceLost],
+// Event is what Engine.Subscribe delivers: [DevicesChanged], [DeviceLost],
 // [StreamError], [StreamReopened], [EchoChanged] or [SinkFailed].
 //
 // Origin fields hold the *Engine for its output, a *Recorder or a *Session.
@@ -12,9 +15,10 @@ type Event interface{ event() }
 // changed. Events begin with the first use of a device or call of Devices.
 type DevicesChanged struct{}
 
-// DeviceLost reports that the device a stream was told to use is gone. The
-// stream has stopped. Players on the engine's output are paused and may be
-// played again, on this device if it came back or after SetOutput.
+// DeviceLost reports that the device a stream was told to use is gone. That
+// ends a recorder or session; see their Done. Players on the engine's output
+// are paused and may be played again, on this device if it came back or after
+// SetOutput.
 type DeviceLost struct {
 	Origin any
 	Device string // ID
@@ -22,8 +26,8 @@ type DeviceLost struct {
 }
 
 // StreamError reports that a stream could not be opened or broke. While
-// Retrying is true ggau keeps trying; otherwise the stream has stopped, and
-// players on the engine's output are paused.
+// Retrying is true ggau keeps trying; otherwise it has given up, with the same
+// effects as [DeviceLost].
 type StreamError struct {
 	Origin   any
 	Err      error
@@ -40,12 +44,11 @@ type EchoChanged struct {
 	State   EchoState
 }
 
-// SinkFailed reports that a Sink returned an error and was closed. A recorder
-// stops with it; a session goes on.
+// SinkFailed reports that writing to a Sink failed, which ends its recorder. A
+// session goes on.
 type SinkFailed struct {
-	Origin any
-	Sink   Sink
-	Err    error
+	Recorder *Recorder
+	Err      error
 }
 
 func (DevicesChanged) event() {}
@@ -55,52 +58,80 @@ func (StreamReopened) event() {}
 func (EchoChanged) event()    {}
 func (SinkFailed) event()     {}
 
-// events hands events to one handler in order. Its goroutine exists only while
-// something is queued.
-type events struct {
-	handle func(Event)
+// Subscribe calls fn with every event from now on, one at a time and in order.
+// Subscribe before the first use of a device to miss nothing. fn runs in a
+// goroutine of its own, so it may take its time and call into the engine.
+//
+// cancel ends that. It does not wait for a call of fn that is in progress, and
+// may be called more than once. Closing the engine cancels all subscriptions.
+func (e *Engine) Subscribe(fn func(Event)) (cancel func()) {
+	return e.events.subscribe(fn)
+}
 
-	mu      sync.Mutex
+// events hands events to its subscribers.
+type events struct {
+	mu     sync.Mutex
+	subs   []*subscriber
+	closed bool
+}
+
+// subscriber has a queue, so that a slow one does not hold up the others. Its
+// goroutine exists only while something is queued.
+type subscriber struct {
+	handle  func(Event)
 	queue   []Event
 	running bool
-	closed  bool
+}
+
+func (q *events) subscribe(fn func(Event)) (cancel func()) {
+	s := &subscriber{handle: fn}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.closed {
+		q.subs = append(q.subs, s)
+	}
+	return func() {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		s.queue = nil
+		q.subs = slices.DeleteFunc(q.subs, func(o *subscriber) bool { return o == s })
+	}
 }
 
 func (q *events) emit(ev Event) {
-	if q.handle == nil {
-		return
-	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.closed {
-		return
-	}
-	q.queue = append(q.queue, ev)
-	if !q.running {
-		q.running = true
-		go q.run()
+	for _, s := range q.subs {
+		s.queue = append(s.queue, ev)
+		if !s.running {
+			s.running = true
+			go q.run(s)
+		}
 	}
 }
 
-func (q *events) run() {
+func (q *events) run(s *subscriber) {
 	for {
 		q.mu.Lock()
-		if len(q.queue) == 0 {
-			q.running = false
+		if len(s.queue) == 0 {
+			s.running = false
 			q.mu.Unlock()
 			return
 		}
-		ev := q.queue[0]
-		q.queue = q.queue[1:]
+		ev := s.queue[0]
+		s.queue = s.queue[1:]
 		q.mu.Unlock()
-		q.handle(ev)
+		s.handle(ev)
 	}
 }
 
-// close drops what is queued. It does not wait, since the handler itself may
-// be closing the engine.
+// close drops what is queued. It does not wait, since a handler itself may be
+// closing the engine.
 func (q *events) close() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.closed, q.queue = true, nil
+	for _, s := range q.subs {
+		s.queue = nil
+	}
+	q.subs, q.closed = nil, true
 }

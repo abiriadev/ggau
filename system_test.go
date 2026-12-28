@@ -13,7 +13,8 @@ func TestSystemOutput(t *testing.T) {
 	if os.Getenv("GGAU_DEVICE_TEST") == "" {
 		t.Skip("set GGAU_DEVICE_TEST=1 to use the real speaker, silently")
 	}
-	eng := ggau.New(ggau.Config{OnEvent: func(e ggau.Event) { t.Logf("event %T %+v", e, e) }})
+	eng := ggau.New(ggau.Config{})
+	eng.Subscribe(func(e ggau.Event) { t.Logf("event %T %+v", e, e) })
 	defer eng.Close()
 	ds, err := eng.Devices(ctx, ggau.Output)
 	t.Log(len(ds), "outputs", err)

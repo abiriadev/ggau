@@ -147,7 +147,7 @@ func TestNewDeviceUnannounced(t *testing.T) {
 			w := ggautest.NewWorld()
 			w.SetNotify(false)
 			log := newEventLog()
-			eng := w.Engine(ggau.Config{OnEvent: log.add})
+			eng := log.of(w.Engine(ggau.Config{}))
 			defer eng.Close()
 			p := eng.NewPlayer(endless(0.5))
 			p.Play()
@@ -186,7 +186,7 @@ func TestUnlistedDevice(t *testing.T) {
 			return slices.DeleteFunc(l, func(d driver.DeviceInfo) bool { return d.ID[:3] == "hid" }), err
 		}
 		log := newEventLog()
-		eng := b.engine(ggau.Config{OnEvent: log.add, Output: "hidden speaker"}, true)
+		eng := log.of(b.engine(ggau.Config{Output: "hidden speaker"}, true))
 		defer eng.Close()
 		p := eng.NewPlayer(endless(0.5))
 		p.Play()
@@ -220,7 +220,7 @@ func TestWhichDeviceWasLost(t *testing.T) {
 	for _, id := range []string{"microphone", "speaker"} {
 		w := ggautest.NewWorld()
 		log := newEventLog()
-		eng := w.AsyncEngine(ggau.Config{OnEvent: log.add})
+		eng := log.of(w.AsyncEngine(ggau.Config{}))
 		session(t, eng, ggau.SessionConfig{Input: "microphone", Output: "speaker"})
 		w.Remove(id)
 		if e := want[ggau.DeviceLost](t, log); e.Device != id || !errors.Is(e.Err, ggau.ErrNoDevice) {
@@ -250,7 +250,7 @@ func TestFirstOpenRetries(t *testing.T) {
 				w := ggautest.NewWorld()
 				b := newShim(w)
 				log := newEventLog()
-				eng := b.engine(ggau.Config{OnEvent: log.add}, false)
+				eng := log.of(b.engine(ggau.Config{}, false))
 				defer eng.Close()
 				set(w, b)
 				session(t, eng, ggau.SessionConfig{}).Close()
@@ -396,7 +396,7 @@ func TestClipSurvivesChange(t *testing.T) {
 		w := ggautest.NewWorld()
 		b := newShim(w)
 		log := newEventLog()
-		eng := b.engine(ggau.Config{OnEvent: log.add}, true)
+		eng := log.of(b.engine(ggau.Config{}, true))
 		defer eng.Close()
 		c := clip(t, constant(0.5, 480), mono)
 		eng.Play(c)
@@ -437,7 +437,7 @@ func TestChangedForever(t *testing.T) {
 		b := newShim(w)
 		b.start = func(driver.LostFunc) error { return driver.ErrDeviceChanged }
 		log := newEventLog()
-		eng := b.engine(ggau.Config{OnEvent: log.add}, false)
+		eng := log.of(b.engine(ggau.Config{}, false))
 		defer eng.Close()
 		eng.NewPlayer(endless(0.5)).Play()
 		time.Sleep(time.Minute)
@@ -616,7 +616,7 @@ func TestNotANumber(t *testing.T) {
 	bus := eng.NewBus("bus")
 	bus.SetVolume(math.Inf(1))
 	for _, v := range []float32{float32(math.NaN()), inf, -inf, math.MaxFloat32} {
-		eng.NewPlayer(endless(v), ggau.On(bus)).Play()
+		eng.NewPlayer(endless(v), ggau.OnBus(bus)).Play()
 		bad := endless(v)
 		bad.f.SampleRate = 44100
 		eng.NewPlayer(bad, ggau.WithVolume(math.Inf(1))).Play()

@@ -60,7 +60,7 @@ func (o *output) setDevice(id string) {
 }
 
 func (o *output) close() {
-	o.mixer.close()
+	o.mixer.close(ErrClosed)
 	o.once.Do(o.link.abandon)
 	o.link.close()
 }

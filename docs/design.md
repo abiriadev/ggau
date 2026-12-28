@@ -166,6 +166,7 @@ type Source interface {
 
 // 선택 인터페이스
 type Seeker interface {
+	CanSeek() bool // 파이프처럼 실제로는 탐색할 수 없는 소스를 가려낸다
 	SeekFrame(ctx context.Context, frame int64) error
 }
 type Sized interface {
@@ -196,16 +197,17 @@ type Block struct {
 ### 6.2 재생
 
 ```go
-eng := ggau.New(ggau.Config{OnEvent: handle}) // 장치는 처음 쓸 때 연다
+eng := ggau.New(ggau.Config{}) // 장치는 처음 쓸 때 연다
 defer eng.Close()
+cancel := eng.Subscribe(handle) // 여러 곳에서 따로 구독할 수 있다
 
 music := eng.NewBus("music")
 eng.Play(click) // 메모리에 디코드한 Clip
 
-p := eng.NewPlayer(src, ggau.On(music))
+p := eng.NewPlayer(src, ggau.OnBus(music))
 defer p.Close()
 p.Play()
-err := p.Seek(30 * time.Second) // 탐색할 수 없는 소스면 바로 오류
+err := p.Seek(30 * time.Second) // CanSeek가 false면 바로 오류를 내고 재생은 계속한다
 p.FadeTo(0, 300*time.Millisecond)
 pos, ok := p.Position() // 추정 청취 위치. 알 수 없으면 ok가 false
 <-p.Done()
@@ -217,9 +219,10 @@ err = p.Err()
 ```go
 rec, err := eng.Record(ctx, wav.NewWriter(f), ggau.RecordConfig{Device: mic})
 stats, err := rec.Stop() // 남은 버퍼를 쓰고 Sink를 닫는다. 길이와 누락 구간 목록
+<-rec.Done()             // 장치가 사라져 저절로 끝나도 닫힌다. 이유는 rec.Err()
 ```
 
-형식의 기본값은 48kHz 모노이며 `RecordConfig`로 바꿀 수 있다. 정해진 형식은 `Sink.Start`로 전달한다. WAV는 누락 구간을 무음으로 채워 시간축을 지킨다. 음성 처리를 거치지 않은 원음을 기록한다.
+형식의 기본값은 48kHz 모노이며 `RecordConfig`로 바꿀 수 있다. 정해진 형식은 `Sink.Start`로 전달한다. WAV는 누락 구간을 무음으로 채워 시간축을 지킨다. 음성 처리를 거치지 않은 원음을 기록한다. 파일로 남기면서 파형도 그리려면 `ggau.Tee(file, peaks)`로 묶는다. 하나가 실패하면 녹음 전체가 끝난다.
 
 ### 6.4 통화
 
@@ -230,18 +233,19 @@ call, err := eng.OpenSession(ctx, ggau.SessionConfig{
 defer call.Close()
 
 send := voice.NewSender(voice.SenderConfig{}, func(p voice.Packet) { /* 네트워크로 */ })
-err = call.Capture(send) // Sender는 Sink다
+rec, err := call.Record(ctx, send) // Sender는 Sink다. rec.Stop()으로 따로 멈출 수 있다
 
 peer := voice.NewReceiver(voice.ReceiverConfig{}) // Receiver는 Source이고 Live다
 call.NewPlayer(peer).Play()                       // 상대방마다 하나씩
 peer.Push(packet, arrived)
 
 call.SetMuted(true) // 송신만 무음으로 바꾼다. 장치와 AEC는 계속 돈다
-call.Echo()         // Unknown, Unavailable, Off, On
+call.Echo()         // Unknown, Unavailable, Inactive, Active
 call.Stats()        // 끊긴 횟수, 버퍼 길이, 손실
+<-call.Done()       // Close를 불렀거나 장치가 사라졌다. 이유는 call.Err()
 ```
 
-`Capture`에는 `Sink`를 여러 개 붙일 수 있어, 통화하면서 내 음성을 파일로도 남길 수 있다. 상대방까지 섞은 녹음은 12절의 질문으로 남긴다.
+`Record`는 여러 번 부를 수 있어, 통화하면서 내 음성을 파일로도 남기고 따로 멈출 수 있다. 세션이 죽으면 그 플레이어와 녹음도 같은 이유로 끝난다. 상대방까지 섞은 녹음은 12절의 질문으로 남긴다.
 
 ### 6.5 공통 계약
 
@@ -251,13 +255,14 @@ call.Stats()        // 끊긴 횟수, 버퍼 길이, 손실
 - 메서드는 여러 고루틴에서 동시에 부를 수 있다. 탐색 전에 읽던 데이터는 버린다.
 - `Done`은 마지막 소리가 들린 뒤 닫힌다. 끝난 뒤 `Seek`나 `Play`를 부르면 새 채널을 준다.
 - 소스가 준 NaN과 무한대는 0으로 바꾼다. 손상된 음성 패킷도 ±1을 넘지 못한다.
-- `Sink`는 `Record`나 `Capture`가 실패해도 정확히 한 번 닫는다.
-- 플레이어의 오류는 `Done`과 `Err`로, 엔진과 장치의 오류는 `OnEvent`로 전달한다. `Play(clip)`의 장치 열기 실패도 `OnEvent`로 온다.
-- `OnEvent`는 전용 고루틴에서 순서대로 부른다. 늦게 돌아와도 오디오를 막지 않는다.
+- `Sink`는 `Record`가 실패해도 정확히 한 번 닫는다.
+- 끝난 플레이어는 `Close`하지 않아도 고루틴을 붙잡지 않는다. 다시 재생하면 새로 시작한다.
+- 플레이어, 녹음, 세션이 끝난 것과 그 이유는 각자의 `Done`과 `Err`로 알린다. 엔진과 장치의 오류는 `Subscribe`로 전달한다. `Play(clip)`의 장치 열기 실패도 여기로 온다.
+- 구독자마다 전용 고루틴에서 순서대로 부른다. 늦게 돌아와도 오디오와 다른 구독자를 막지 않는다.
 
 ### 6.6 장치
 
-- `Devices(kind)`로 목록을 얻고 변경은 `OnEvent`로 받는다. 브라우저는 권한을 받기 전에는 목록이 불완전하므로 이를 결과에 표시한다.
+- `Devices(kind)`로 목록을 얻고 변경은 `Subscribe`로 받는다. 브라우저는 권한을 받기 전에는 목록이 불완전하므로 이를 결과에 표시한다.
 - 기본 장치를 쓰는 스트림은 기본 장치를 따라간다. OS가 옮겨 주면 그대로 두고, 아니면 드라이버가 알려 엔진이 다시 연다.
 - 장치가 사라졌는지는 드라이버의 `ErrNoDevice`만으로 판단한다. 목록은 화면에 보여 주는 용도이며, 목록에 없는 장치도 ID로 열 수 있다.
 - 다시 열면 될 만한 문제는 `ErrDeviceChanged`로 구분해 간격을 늘리며 재시도한다. 그동안 새로 부른 효과음은 쌓지 않고 버린다.
@@ -276,9 +281,9 @@ call.Stats()        // 끊긴 횟수, 버퍼 길이, 손실
 | Windows | WASAPI 통화 범주. 기준 출력은 `IAcousticEchoCancellationControl`로 지정 | 이 인터페이스는 빌드 22621부터이고([문서][win-aec]) 장치가 지원하지 않을 수 있다. 적용 여부는 [`IAudioEffectsManager`][win-fx]로 읽는다. 에코 제거가 없는 장치를 `Unavailable`로 읽는 것까지 **확인**했다. 켜고 끄기, 실제 에코 감소, Windows 10은 **미확인**이다. |
 | Linux | PipeWire나 PulseAudio의 echo-cancel 가상 장치 | [모듈][pw-aec]이 있다. 마이크와 출력을 모두 가상 장치로 보내야 한다. 이미 있는 쌍을 찾아 쓰고, 사용자의 소리 설정은 바꾸지 않는다. 컨테이너에서 연결은 **확인**했고 실제 에코 감소는 **미확인**이다. |
 
-- 상태는 `Unknown`, `Unavailable`, `Off`, `On`이다. `On`은 OS가 켰다는 뜻이며 에코가 실제로 사라졌다는 보장은 아니다.
-- `EchoRequired`는 `On`을 확인하지 못하면 실패한다. `EchoPreferred`는 AEC 없이도 연다.
-- 장치가 바뀌면 다시 확인하고 `OnEvent`로 알린다.
+- 상태는 `Unknown`, `Unavailable`, `Inactive`, `Active`이다. `Active`는 OS가 켰다는 뜻이며 에코가 실제로 사라졌다는 보장은 아니다.
+- `EchoRequired`는 `Active`를 확인하지 못하면 실패한다. `EchoPreferred`는 AEC 없이도 연다.
+- 장치가 바뀌면 다시 확인하고 `EchoChanged` 이벤트로 알린다.
 - macOS에서 세션을 여는 데 2.3~4.6초가 걸렸다. 앱은 "연결 중"을 보여야 한다.
 
 `AVAudioEngine`의 음성 처리는 끊기지 않았지만 입력이 100ms 단위로 와서 기본 경로로 쓰지 않는다(A.2). 소프트웨어 대안으로는 [Rust 이식판][sonora]과 [cgo 바인딩][apm]만 찾았다. AEC3를 Go로 옮기는 일은 별도 프로젝트 규모다.

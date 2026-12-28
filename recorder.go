@@ -45,26 +45,39 @@ type Gap struct {
 	Epoch  int // of the audio after it; see Block
 }
 
-// Recorder is a recording in progress.
+// Recorder is a recording in progress, of a microphone or a session.
 type Recorder struct {
 	eng   *Engine
 	tap   *tap
-	link  *link
+	link  *link    // nil if it records a session
+	call  *Session // nil if it has a microphone of its own
 	level meter
 	begun atomic.Bool // the sink was started
 
-	mu       sync.Mutex
-	gone     error // why the device stopped for good
-	closed   bool
-	stopping bool
-	finished chan struct{} // closed when Stop has its result
+	mu     sync.Mutex
+	gone   error // what ended it, other than the sink, Stop or Close
+	closed bool
+}
+
+func newRecorder(e *Engine, sink Sink, f Format) *Recorder {
+	r := &Recorder{eng: e}
+	r.tap = newTap(sink, f, e.syncGate())
+	r.tap.fail = func(err error) {
+		e.events.emit(SinkFailed{Recorder: r, Err: err})
+		r.halt() // no use keeping the microphone open
+	}
+	r.tap.ended = func() {
+		r.halt()
+		e.disown(r)
+	}
+	return r
 }
 
 // Record opens a microphone and writes to sink until Stop or Close. ctx only
 // limits the opening, which can take long while the user is asked for
 // permission. The sink is the recorder's from here on: it is closed exactly
 // once, even if Record fails, and even without a Start if the device could not
-// be opened.
+// be opened. If the device is lost for good the recording ends as by Stop.
 func (e *Engine) Record(ctx context.Context, sink Sink, c RecordConfig) (*Recorder, error) {
 	f := c.Format
 	if f.SampleRate == 0 {
@@ -77,10 +90,9 @@ func (e *Engine) Record(ctx context.Context, sink Sink, c RecordConfig) (*Record
 		sink.Close()
 		return nil, fmt.Errorf("record: %w", err)
 	}
-	r := &Recorder{eng: e, finished: make(chan struct{})}
-	r.tap = newTap(sink, f, e.syncGate(), r.sinkFailed)
+	r := newRecorder(e, sink, f)
 	r.link = newLink(e, r, []use{{kind: driver.Input, id: c.Device}}, hooks{
-		open: r.open, flow: r.flow, gone: r.lost,
+		open: r.open, flow: r.flow, gone: r.finish,
 	})
 	err := e.own(r)
 	if err == nil {
@@ -117,10 +129,7 @@ func (r *Recorder) open(ctx context.Context, epoch int, uses []use, lost driver.
 		DeviceID: uses[0].id,
 		Channels: r.tap.out.Channels,
 		OnLost:   lost,
-		Capture: func(c driver.Captured) {
-			r.level.add(c.Samples, r.tap.out.Channels)
-			r.tap.push(c, epoch)
-		},
+		Capture:  func(c driver.Captured) { r.push(c, epoch) },
 	})
 	if err != nil {
 		return nil, err
@@ -130,6 +139,12 @@ func (r *Recorder) open(ctx context.Context, epoch int, uses []use, lost driver.
 		return nil, err
 	}
 	return st, nil
+}
+
+// push is called from the driver's callback.
+func (r *Recorder) push(c driver.Captured, epoch int) {
+	r.level.add(c.Samples, r.tap.out.Channels)
+	r.tap.push(c, epoch)
 }
 
 // begin starts the sink, once there is a device.
@@ -159,49 +174,57 @@ func (r *Recorder) flow(on bool) {
 	}
 }
 
-func (r *Recorder) lost(err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.gone = err
+// halt stops the flow of audio, maybe a little later.
+func (r *Recorder) halt() {
+	if r.link != nil {
+		r.link.cancel()
+	} else {
+		r.call.remove(r)
+	}
 }
 
-// sinkFailed runs on the tap's goroutine.
-func (r *Recorder) sinkFailed(err error) {
-	r.eng.events.emit(SinkFailed{Origin: r, Sink: r.tap.sink, Err: err})
-	r.link.cancel() // no use keeping the microphone open
+// finish ends the recording with what was captured, for the reason why.
+func (r *Recorder) finish(why error) {
+	r.mu.Lock()
+	r.gone = why
+	r.mu.Unlock()
+	r.tap.finish()
+}
+
+// discard ends the recording without what was not written yet.
+func (r *Recorder) discard() {
+	r.mu.Lock()
+	r.closed = r.closed || !isClosed(r.tap.done)
+	r.mu.Unlock()
+	r.tap.discard()
 }
 
 // Level is the loudness of what is being recorded.
-func (r *Recorder) Level() Level { return r.level.level() }
+func (r *Recorder) Level() Level {
+	if isClosed(r.tap.done) {
+		return Level{}
+	}
+	return r.level.level()
+}
 
 // Stats describes the recording so far.
 func (r *Recorder) Stats() RecordStats { return r.tap.snapshot() }
 
-// Stop closes the microphone, writes what is left and closes the sink. The
-// stats are valid even with an error, which is the sink's, or else the reason
-// why the device stopped before. Stop waits for the sink as long as it takes,
-// unless Close is called meanwhile.
-func (r *Recorder) Stop() (RecordStats, error) {
-	r.link.close()
-	r.mu.Lock()
-	first := !r.stopping
-	r.stopping = true
-	if !r.closed {
-		r.tap.finish()
+// Done is closed when the recording has ended, for whatever reason, and the
+// sink is closed.
+func (r *Recorder) Done() <-chan struct{} { return r.tap.done }
+
+// Err tells why the recording ended: nil after Stop or the end of the session
+// it recorded, ErrClosed if Close cut it short, the sink's error, or why the
+// device stopped. It is nil until Done is closed.
+func (r *Recorder) Err() error {
+	if !isClosed(r.tap.done) {
+		return nil
 	}
-	r.mu.Unlock()
-	if first {
-		go func() {
-			<-r.tap.done
-			r.eng.disown(r)
-			close(r.finished)
-		}()
-	}
-	select {
-	case <-r.finished:
-	case <-r.tap.abort:
-		r.tap.leave()
-	}
+	return r.outcome()
+}
+
+func (r *Recorder) outcome() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	err := r.tap.failure()
@@ -214,17 +237,34 @@ func (r *Recorder) Stop() (RecordStats, error) {
 	if err != nil {
 		err = fmt.Errorf("record: %w", err)
 	}
-	return r.tap.snapshot(), err
+	return err
+}
+
+// Stop ends the recording, writes what is left and closes the sink. The stats
+// are valid even with an error, which is that of Err. Stop waits for the sink
+// as long as it takes, unless Close is called meanwhile.
+func (r *Recorder) Stop() (RecordStats, error) {
+	r.halt()
+	if r.link != nil {
+		<-r.link.done // the last audio is in
+	}
+	r.tap.finish()
+	select {
+	case <-r.tap.done:
+	case <-r.tap.abort:
+		r.tap.leave()
+	}
+	return r.tap.snapshot(), r.outcome()
 }
 
 // Close ends the recording and discards what was not written yet. The sink is
-// still closed. After Stop it does nothing.
+// still closed. Once the recording has ended it does nothing.
 func (r *Recorder) Close() error {
-	r.mu.Lock()
-	r.closed = r.closed || !isClosed(r.tap.done)
-	r.mu.Unlock()
-	r.tap.discard()
-	r.link.close()
+	r.discard()
+	r.halt()
+	if r.link != nil {
+		<-r.link.done
+	}
 	r.tap.leave()
 	r.eng.disown(r)
 	if err := r.tap.failure(); err != nil {

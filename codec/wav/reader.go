@@ -96,6 +96,9 @@ func (d *Reader) ReadFrames(ctx context.Context, dst []float32) (n int, err erro
 	return n, nil
 }
 
+// CanSeek implements ggau.Seeker. It is true if the underlying reader can seek.
+func (d *Reader) CanSeek() bool { return d.seeker != nil }
+
 // SeekFrame implements ggau.Seeker. A frame past the end moves to the end. It
 // fails with ErrUnsupported if the underlying reader cannot seek.
 func (d *Reader) SeekFrame(ctx context.Context, frame int64) error {

@@ -29,6 +29,21 @@ time.Sleep(5 * time.Second)
 stats, err := rec.Stop()
 ```
 
+`ggau.Tee` records to several sinks at once, such as a file and a waveform.
+`rec.Done()` and `rec.Err()` tell when and why a recording ended by itself.
+
+A call:
+
+```go
+call, err := eng.OpenSession(ctx, ggau.SessionConfig{})
+defer call.Close()
+
+mic, err := call.Record(ctx, voice.NewSender(voice.SenderConfig{}, sendToNetwork))
+peer := voice.NewReceiver(voice.ReceiverConfig{}) // peer.Push(packet, arrived)
+call.NewPlayer(peer).Play()
+<-call.Done() // closed, or the devices are gone: call.Err()
+```
+
 | Package | |
 |---|---|
 | `ggau` | engine, players, recorders, sessions, devices |

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"runtime"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -432,8 +433,8 @@ func TestBus(t *testing.T) {
 	defer eng.Close()
 	music := eng.NewBus("music")
 	music.SetVolume(0.5)
-	p := eng.NewPlayer(endless(0.4), ggau.On(music))
-	q := eng.NewPlayer(endless(0.2), ggau.On(music), ggau.WithVolume(0.5))
+	p := eng.NewPlayer(endless(0.4), ggau.OnBus(music))
+	q := eng.NewPlayer(endless(0.2), ggau.OnBus(music), ggau.WithVolume(0.5))
 	r := eng.NewPlayer(endless(0.1))
 	p.Play()
 	q.Play()
@@ -589,4 +590,66 @@ func TestDecode(t *testing.T) {
 	if _, err := ggau.Decode(canceled, endless(0)); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
+}
+
+// fixed is a Seeker that cannot seek after all, such as a file in a pipe.
+type fixed struct{ seekable }
+
+func (fixed) CanSeek() bool { return false }
+
+func TestCannotSeek(t *testing.T) {
+	w := ggautest.NewWorld()
+	eng := w.Engine(ggau.Config{})
+	defer eng.Close()
+	p := eng.NewPlayer(fixed{seekable{endless(0.5)}})
+	p.Play()
+	w.AdvanceFrames(960)
+	if err := p.Seek(time.Second); err != ggau.ErrNotSeekable || p.CanSeek() {
+		t.Fatal(err, p.CanSeek())
+	}
+	w.Speaker("").Take()
+	w.AdvanceFrames(960)
+	same(t, "goes on", w.Speaker("").Take(), constant(0.5, 2*960))
+	if p.State() != ggau.Playing || !eng.NewPlayer(clip(t, count(1, 10), mono).Source()).CanSeek() {
+		t.Fatal(p.State())
+	}
+}
+
+// TestEndedPlayersHoldNothing forgets players after they ended, without Close.
+func TestEndedPlayersHoldNothing(t *testing.T) {
+	w := ggautest.NewWorld()
+	eng := w.AsyncEngine(ggau.Config{})
+	defer eng.Close()
+	c := clip(t, count(1, 100), mono)
+	var ps []*ggau.Player
+	play := func() {
+		for _, p := range ps {
+			p.Play()
+		}
+		for _, p := range ps {
+			for !isDone(p.Done()) {
+				w.Advance(10 * ms)
+				time.Sleep(100 * time.Microsecond)
+			}
+			if p.Err() != nil {
+				t.Fatal(p.Err())
+			}
+		}
+	}
+	ps = append(ps, eng.NewPlayer(c.Source()))
+	play() // the engine's own goroutines run now
+	before := runtime.NumGoroutine()
+	for range 50 {
+		ps = append(ps, eng.NewPlayer(c.Source()))
+	}
+	for range 3 { // again and again
+		play()
+	}
+	for range 1000 {
+		if runtime.NumGoroutine() <= before {
+			return
+		}
+		time.Sleep(ms)
+	}
+	t.Fatal(runtime.NumGoroutine()-before, "goroutines more")
 }

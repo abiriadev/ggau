@@ -31,7 +31,7 @@ func TestSessionIsExact(t *testing.T) {
 	defer eng.Close()
 	call := session(t, eng, ggau.SessionConfig{})
 	a, b := &sink{}, &sink{}
-	if err := call.Capture(a); err != nil {
+	if _, err := call.Record(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 	in := count(1, 20000)
@@ -39,7 +39,7 @@ func TestSessionIsExact(t *testing.T) {
 	p := call.NewPlayer(clip(t, in, mono).Source())
 	p.Play()
 	w.AdvanceFrames(5000)
-	if err := call.Capture(b); err != nil {
+	if _, err := call.Record(ctx, b); err != nil {
 		t.Fatal(err)
 	}
 	w.AdvanceFrames(5000)
@@ -59,7 +59,7 @@ func TestSessionIsExact(t *testing.T) {
 		t.Fatal("still open")
 	}
 	late := &sink{}
-	if err := call.Capture(late); !errors.Is(err, ggau.ErrClosed) || late.closes != 1 {
+	if _, err := call.Record(ctx, late); !errors.Is(err, ggau.ErrClosed) || late.closes != 1 {
 		t.Fatal(err, late.closes)
 	}
 }
@@ -70,7 +70,7 @@ func TestMute(t *testing.T) {
 	defer eng.Close()
 	call := session(t, eng, ggau.SessionConfig{})
 	s := &sink{}
-	call.Capture(s)
+	call.Record(ctx, s)
 	w.Microphone("").Feed(constant(0.5, 10000))
 	w.SetBlocks(1200)
 	w.AdvanceFrames(1200)
@@ -102,15 +102,15 @@ func TestEcho(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := ggautest.NewWorld()
 		log := newEventLog()
-		eng := w.Engine(ggau.Config{OnEvent: log.add})
+		eng := log.of(w.Engine(ggau.Config{}))
 		defer eng.Close()
 		off := session(t, eng, ggau.SessionConfig{Echo: ggau.EchoOff})
-		if off.Echo() != ggau.EchoDisabled {
+		if off.Echo() != ggau.EchoInactive {
 			t.Fatal(off.Echo())
 		}
 		off.Close()
 		call := session(t, eng, ggau.SessionConfig{})
-		if call.Echo() != ggau.EchoOn {
+		if call.Echo() != ggau.EchoActive {
 			t.Fatal(call.Echo())
 		}
 		w.SetEcho(ggau.EchoUnavailable)
@@ -122,7 +122,7 @@ func TestEcho(t *testing.T) {
 			t.Fatal(err)
 		}
 		// A session that needs echo cancellation ends when a new device has none.
-		w.SetEcho(ggau.EchoOn)
+		w.SetEcho(ggau.EchoActive)
 		strict := session(t, eng, ggau.SessionConfig{Echo: ggau.EchoRequired})
 		call.Close()
 		w.SetEcho(ggau.EchoUnavailable)
@@ -146,11 +146,11 @@ func TestSessionReopens(t *testing.T) {
 	w := ggautest.NewWorld()
 	w.AddSpeaker("b")
 	log := newEventLog()
-	eng := w.Engine(ggau.Config{OnEvent: log.add})
+	eng := log.of(w.Engine(ggau.Config{}))
 	defer eng.Close()
 	call := session(t, eng, ggau.SessionConfig{})
 	s := &sink{}
-	call.Capture(s)
+	call.Record(ctx, s)
 	in := count(1, 20000)
 	p := call.NewPlayer(clip(t, in, mono).Source())
 	p.Play()
@@ -185,23 +185,26 @@ func TestSessionSinks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := ggautest.NewWorld()
 		log := newEventLog()
-		eng := w.AsyncEngine(ggau.Config{OnEvent: log.add})
+		eng := log.of(w.AsyncEngine(ggau.Config{}))
 		defer eng.Close()
 		call := session(t, eng, ggau.SessionConfig{})
-		if err := call.Capture(&sink{starting: func() error { return errBroken }}); !errors.Is(err, errBroken) {
+		if _, err := call.Record(ctx, &sink{starting: func() error { return errBroken }}); !errors.Is(err, errBroken) {
 			t.Fatal(err)
 		}
 		bad := &sink{before: func(b ggau.Block) error { return errBroken }}
 		free := make(chan struct{})
 		stuck := &sink{before: func(b ggau.Block) error { <-free; return nil }}
 		good := &sink{}
+		var recs []*ggau.Recorder
 		for _, s := range []*sink{bad, stuck, good} {
-			if err := call.Capture(s); err != nil {
+			r, err := call.Record(ctx, s)
+			if err != nil {
 				t.Fatal(err)
 			}
+			recs = append(recs, r)
 		}
 		w.Run(3 * time.Second)
-		if e := want[ggau.SinkFailed](t, log); e.Origin != any(call) || e.Sink != ggau.Sink(bad) {
+		if e := want[ggau.SinkFailed](t, log); e.Recorder != recs[0] || e.Err != errBroken {
 			t.Fatalf("%+v", e)
 		}
 		begin := time.Now()
@@ -212,10 +215,16 @@ func TestSessionSinks(t *testing.T) {
 		if gaps, n := good.timeline(t); len(gaps) != 0 || n != 3*rate {
 			t.Fatal("good sink got", n, gaps)
 		}
+		if isDone(recs[1].Done()) || !isDone(recs[2].Done()) || recs[2].Err() != nil {
+			t.Fatal("after Close:", recs[1].Err(), recs[2].Err())
+		}
 		close(free)
 		synctest.Wait()
 		if bad.closes != 1 || stuck.closes != 1 || good.closes != 1 {
 			t.Fatal(bad.closes, stuck.closes, good.closes)
+		}
+		if !errors.Is(recs[0].Err(), errBroken) || !errors.Is(recs[1].Err(), ggau.ErrClosed) {
+			t.Fatal(recs[0].Err(), recs[1].Err())
 		}
 	})
 }
@@ -335,5 +344,102 @@ func TestSessionRaisesProcs(t *testing.T) {
 	defer s.Close()
 	if n := runtime.GOMAXPROCS(0); n != before {
 		t.Fatal("KeepProcs:", n)
+	}
+}
+
+// TestSessionEnds takes away the device of a call for good. Everything that
+// belongs to the call ends with it and says why.
+func TestSessionEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		before := runtime.GOMAXPROCS(0)
+		w := ggautest.NewWorld()
+		w.AddMicrophone("usb")
+		eng := w.AsyncEngine(ggau.Config{})
+		defer eng.Close()
+		call, err := eng.OpenSession(ctx, ggau.SessionConfig{Input: "usb"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var late error // recording as soon as the news arrives
+		eng.Subscribe(func(e ggau.Event) {
+			if _, ok := e.(ggau.DeviceLost); ok {
+				_, late = call.Record(ctx, &sink{})
+			}
+		})
+		s := &sink{}
+		r, err := call.Record(ctx, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, idle := call.NewPlayer(endless(0.5)), call.NewPlayer(endless(0.5))
+		p.Play()
+		w.Run(200 * ms)
+		if isDone(call.Done()) || call.Err() != nil || isDone(r.Done()) || r.Err() != nil {
+			t.Fatal("over too soon")
+		}
+		w.Remove("usb")
+		<-call.Done()
+		<-r.Done()
+		<-p.Done()
+		idle.Play()
+		<-idle.Done()
+		synctest.Wait()
+		for what, err := range map[string]error{
+			"session": call.Err(), "recorder": r.Err(), "player": p.Err(), "late player": idle.Err(), "late recorder": late,
+		} {
+			if !errors.Is(err, ggau.ErrNoDevice) {
+				t.Errorf("%s: %v", what, err)
+			}
+		}
+		if _, n := s.timeline(t); n != rate/5 || s.closes != 1 || call.Echo() != ggau.EchoUnknown {
+			t.Fatal(n, s.closes, call.Echo())
+		}
+		if n := runtime.GOMAXPROCS(0); n != before {
+			t.Fatal("GOMAXPROCS is still", n)
+		}
+		call.Close()
+		if !errors.Is(call.Err(), ggau.ErrNoDevice) {
+			t.Fatal("Close changed the reason:", call.Err())
+		}
+	})
+}
+
+// TestSessionRecorderStops ends one recording while the call goes on.
+func TestSessionRecorderStops(t *testing.T) {
+	w := ggautest.NewWorld()
+	eng := w.Engine(ggau.Config{})
+	defer eng.Close()
+	call := session(t, eng, ggau.SessionConfig{})
+	in := count(1, 4800)
+	w.Microphone("").Feed(in)
+	a, b := &sink{}, &sink{}
+	r, err := call.Record(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.Record(ctx, b)
+	w.AdvanceFrames(1920)
+	if r.Level().Peak[0] == 0 {
+		t.Fatal("no level")
+	}
+	stats, err := r.Stop()
+	if err != nil || stats.Frames != 1920 || a.closes != 1 || !isDone(r.Done()) || r.Err() != nil {
+		t.Fatal(stats, err, a.closes, r.Err())
+	}
+	w.AdvanceFrames(1920)
+	call.Close()
+	same(t, "stopped", a.samples, in[:1920])
+	same(t, "the other", b.samples, in[:3840])
+	if !errors.Is(call.Err(), ggau.ErrClosed) {
+		t.Fatal(call.Err())
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	call = session(t, eng, ggau.SessionConfig{})
+	free := make(chan struct{})
+	defer close(free)
+	if _, err := call.Record(canceled, &sink{starting: func() error { <-free; return nil }}); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }

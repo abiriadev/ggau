@@ -67,7 +67,7 @@ func TestReadMatchesSamples(t *testing.T) {
 		s := noise(ch*(res*5000+7), 1)
 		frames := len(s) / ch
 		p := fromSamples(t, res, ch, s)
-		if p.Frames() != int64(frames) || !p.Done() {
+		if p.Frames() != int64(frames) || !p.Complete() {
 			t.Fatalf("Frames = %d, want %d", p.Frames(), frames)
 		}
 		rnd := rand.New(rand.NewPCG(5, 5))
@@ -229,7 +229,7 @@ func TestConcurrentReaders(t *testing.T) {
 		wg.Go(func() {
 			dst := make([]Peak, 50)
 			for done := false; !done; {
-				done = p.Done()
+				done = p.Complete()
 				n := p.Frames()
 				p.Read(dst, Mix, 0, n)
 				for i, v := range dst {
@@ -281,7 +281,7 @@ func TestEncoding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if q.Format() != p.Format() || q.Frames() != p.Frames() || q.Resolution() != p.Resolution() || !q.Done() {
+			if q.Format() != p.Format() || q.Frames() != p.Frames() || q.Resolution() != p.Resolution() || !q.Complete() {
 				t.Errorf("%d frames: header changed", n)
 			}
 			for _, cols := range []int{1, 7, 500} {
@@ -390,7 +390,7 @@ func TestBuild(t *testing.T) {
 	}
 	dst := make([]Peak, 1)
 	j.Peaks().Read(dst, Mix, 0, n)
-	if !near(dst[0], Peak{0.25, 0.25, 0.25}) || !j.Peaks().Done() {
+	if !near(dst[0], Peak{0.25, 0.25, 0.25}) || !j.Peaks().Complete() {
 		t.Errorf("got %v", dst)
 	}
 }
@@ -407,7 +407,7 @@ func TestBuildCancel(t *testing.T) {
 	}
 	j.Cancel()
 	<-j.Done()
-	if !errors.Is(j.Err(), context.Canceled) || j.Peaks().Done() || j.Peaks().Frames() < 40000 {
+	if !errors.Is(j.Err(), context.Canceled) || j.Peaks().Complete() || j.Peaks().Frames() < 40000 {
 		t.Errorf("after Cancel: %v", j.Err())
 	}
 }

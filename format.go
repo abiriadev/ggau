@@ -24,6 +24,9 @@ type Source interface {
 
 // Seeker is a Source that can move to a frame, counted at its own rate.
 type Seeker interface {
+	// CanSeek tells whether SeekFrame works, for a Source where that depends
+	// on what it reads from. The answer must not change.
+	CanSeek() bool
 	SeekFrame(ctx context.Context, frame int64) error
 }
 
@@ -40,8 +43,8 @@ type Live interface {
 	MaxReadAhead() time.Duration
 }
 
-// Sink consumes audio, such as a file writer or a call's encoder. Its methods
-// are never called concurrently. The engine calls them from a goroutine of the
+// Sink consumes audio, such as a file writer or a call's encoder. See Tee to
+// use several. Its methods are never called concurrently. The engine calls them from a goroutine of the
 // Sink's own, so they may block; blocking for long loses audio.
 type Sink interface {
 	// Start is called once, before any block, when the format is known.
@@ -53,7 +56,7 @@ type Sink interface {
 
 // Block is one run of captured audio.
 type Block struct {
-	Samples []float32 // valid until WriteBlock returns
+	Samples []float32 // valid until WriteBlock returns; must not be changed
 	Frame   int64     // first frame's position in the stream, counting lost frames; never restarts
 	Gap     int64     // frames lost just before this block, also while the device was reopened
 	Time    time.Time // when the first frame was captured; zero if unknown

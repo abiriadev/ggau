@@ -17,8 +17,8 @@ func TestEverythingAtOnce(t *testing.T) {
 	w.SetBlocks(480, 100, 2000)
 	w.AddSpeaker("s2")
 	w.AddMicrophone("m2")
-	var eng *ggau.Engine
-	eng = w.AsyncEngine(ggau.Config{OnEvent: func(ggau.Event) { eng.Level() }})
+	eng := w.AsyncEngine(ggau.Config{})
+	eng.Subscribe(func(ggau.Event) { eng.Level() })
 	bus := eng.NewBus("bus")
 	shot := clip(t, constant(0.1, 3000), stereo)
 	music := clip(t, constant(0.1, 3*rate), mono)
@@ -28,11 +28,11 @@ func TestEverythingAtOnce(t *testing.T) {
 	}
 	stuck, _, release := blocked()
 	defer release()
-	eng.NewPlayer(stuck, ggau.On(bus)).Play()
+	eng.NewPlayer(stuck, ggau.OnBus(bus)).Play()
 
 	players := []*ggau.Player{
-		eng.NewPlayer(music.Source(), ggau.On(bus)), eng.NewPlayer(music.Source()),
-		eng.NewPlayer(&live{ahead: 20 * ms}), call.NewPlayer(&live{ahead: 20 * ms}, ggau.On(bus)),
+		eng.NewPlayer(music.Source(), ggau.OnBus(bus)), eng.NewPlayer(music.Source()),
+		eng.NewPlayer(&live{ahead: 20 * ms}), call.NewPlayer(&live{ahead: 20 * ms}, ggau.OnBus(bus)),
 		call.NewPlayer(music.Source()),
 	}
 	const rounds = 300
@@ -66,15 +66,16 @@ func TestEverythingAtOnce(t *testing.T) {
 		case 8:
 			p.Done()
 			p.Err()
+			p.CanSeek()
 			p.State()
 		case 9:
-			eng.Play(shot, ggau.On(bus))
+			eng.Play(shot, ggau.OnBus(bus))
 		case 10:
 			bus.FadeTo(r.Float64(), time.Millisecond)
 			bus.Level()
 			bus.Volume()
 		case 11:
-			q := eng.NewPlayer(music.Source(), ggau.On(bus))
+			q := eng.NewPlayer(music.Source(), ggau.OnBus(bus))
 			q.Play()
 			q.Seek(time.Second)
 			q.Close()
@@ -87,8 +88,14 @@ func TestEverythingAtOnce(t *testing.T) {
 		call.InputLevel()
 		call.OutputLevel()
 		eng.Level()
+		eng.Subscribe(func(ggau.Event) {})()
+		call.Err()
 		if r.IntN(50) == 0 {
-			call.Capture(&sink{})
+			if rec, err := call.Record(ctx, &sink{}); err == nil && r.IntN(2) == 0 {
+				wg.Go(func() { rec.Stop() })
+				rec.Level()
+				rec.Err()
+			}
 		}
 	})
 	loop(2, func(r *rand.Rand) {

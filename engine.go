@@ -12,9 +12,6 @@ import (
 
 // Config configures an Engine. The zero value plays on the default device.
 type Config struct {
-	// OnEvent receives what happens to devices and streams, one event at a
-	// time and in order. It may take its time and may call into the engine.
-	OnEvent func(Event)
 	// Output is the ID of the device to play on, or empty for the default
 	// device, which is followed when it changes. See also Engine.SetOutput.
 	Output string
@@ -76,7 +73,6 @@ func newEngine(c Config, open func() (driver.Backend, error)) *Engine {
 		linked: map[*link]struct{}{},
 		owned:  map[interface{ Close() error }]struct{}{},
 	}
-	e.events.handle = c.OnEvent
 	e.devs.eng, e.devs.wake = e, make(chan struct{}, 1)
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	return e
@@ -165,7 +161,7 @@ func (e *Engine) enter() bool {
 }
 
 // Play plays a clip once on the engine's output. If no device can be opened
-// the clip is dropped, rather than played late, and Config.OnEvent hears why.
+// the clip is dropped, rather than played late, and a StreamError tells why.
 // While the engine is waiting to try a device again, clips are dropped too, for
 // the reason given in the last StreamError.
 func (e *Engine) Play(c *Clip, opts ...PlayerOption) {

@@ -14,9 +14,10 @@ import (
 // never waits: what does not fit into the ring is counted as lost.
 type tap struct {
 	sink  Sink
-	out   Format // what the sink gets; the callback delivers 48 kHz
-	gate  *gate  // set in synchronous mode: push waits for the sink
-	fail  func(error)
+	out   Format      // what the sink gets; the callback delivers 48 kHz
+	gate  *gate       // set in synchronous mode: push waits for the sink
+	fail  func(error) // a write failed
+	ended func()      // the sink was closed, after a good start
 	ring  *mix.Ring
 	pkts  [1024]packet
 	put   atomic.Uint64 // packets
@@ -55,9 +56,9 @@ type packet struct {
 	epoch  int
 }
 
-func newTap(s Sink, f Format, g *gate, fail func(error)) *tap {
+func newTap(s Sink, f Format, g *gate) *tap {
 	return &tap{
-		sink: s, out: f, gate: g, fail: fail,
+		sink: s, out: f, gate: g,
 		ring: mix.NewRing(rate * f.Channels),
 		wake: make(chan struct{}, 1), drain: make(chan struct{}),
 		abort: make(chan struct{}), done: make(chan struct{}),
@@ -121,6 +122,9 @@ func (t *tap) run(started chan<- error) {
 	}
 	if err := t.sink.Close(); err != nil {
 		t.setErr(err)
+	}
+	if err == nil {
+		t.ended()
 	}
 }
 

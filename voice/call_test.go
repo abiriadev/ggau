@@ -26,7 +26,7 @@ func call(t *testing.T, a, b *ggau.Session, delay time.Duration) *voice.Receiver
 		time.AfterFunc(delay, func() { far.Push(p, time.Now()) })
 	})
 	b.NewPlayer(far).Play()
-	if err := a.Capture(send); err != nil {
+	if _, err := a.Record(t.Context(), send); err != nil {
 		t.Fatal(err)
 	}
 	return far
@@ -125,7 +125,8 @@ func TestSystemCall(t *testing.T) {
 		t.Skip("set GGAU_DEVICE_TEST=1 and GGAU_MIC_TEST=1 to use the real microphone")
 	}
 	ctx := context.Background()
-	eng := ggau.New(ggau.Config{OnEvent: func(e ggau.Event) { t.Logf("event %T %+v", e, e) }})
+	eng := ggau.New(ggau.Config{})
+	eng.Subscribe(func(e ggau.Event) { t.Logf("event %T %+v", e, e) })
 	defer eng.Close()
 
 	var c tally
@@ -154,7 +155,7 @@ func TestSystemCall(t *testing.T) {
 	p := s.NewPlayer(far)
 	p.SetVolume(0)
 	p.Play()
-	if err := s.Capture(voice.NewSender(voice.SenderConfig{}, func(p voice.Packet) {
+	if _, err := s.Record(ctx, voice.NewSender(voice.SenderConfig{}, func(p voice.Packet) {
 		p.Payload = bytes.Clone(p.Payload)
 		far.Push(p, time.Now())
 	})); err != nil {

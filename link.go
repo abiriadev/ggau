@@ -490,10 +490,10 @@ func (l *link) giveUp(ev Event, err error) {
 	l.drop()
 	l.calm()
 	l.broken = false
-	l.tell(ev)
 	if l.gone != nil {
 		l.gone(err)
 	}
+	l.tell(ev)
 	if !l.lasts {
 		l.setOver()
 	}

@@ -107,6 +107,8 @@ func (s *source) ReadFrames(ctx context.Context, dst []float32) (int, error) {
 
 type seekable struct{ *source }
 
+func (seekable) CanSeek() bool { return true }
+
 func (s seekable) SeekFrame(_ context.Context, frame int64) error { return s.seek(frame) }
 
 // endless plays a constant.
@@ -219,6 +221,12 @@ type eventLog chan ggau.Event
 func newEventLog() eventLog { return make(chan ggau.Event, 1000) }
 
 func (l eventLog) add(e ggau.Event) { l <- e }
+
+// of subscribes to an engine and returns it.
+func (l eventLog) of(e *ggau.Engine) *ggau.Engine {
+	e.Subscribe(l.add)
+	return e
+}
 
 // next skips DevicesChanged.
 func (l eventLog) next(t *testing.T) ggau.Event {

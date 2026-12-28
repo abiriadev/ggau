@@ -20,8 +20,8 @@ type mixer struct {
 	fed  chan struct{} // set if the mixer wants to hear of new audio
 
 	mu     sync.Mutex
-	all    map[*Player]struct{} // players with a goroutine
-	closed bool
+	all    map[*Player]struct{}     // players with a goroutine
+	closed error                    // why, once it is
 	strips atomic.Pointer[[]*strip] // the first has no bus
 
 	flowing atomic.Bool   // a device is consuming audio
@@ -60,7 +60,7 @@ func newStrip(b *Bus) *strip {
 // add makes p heard. Adding it again changes nothing.
 func (m *mixer) add(p *Player) {
 	m.mu.Lock()
-	if !m.closed {
+	if m.closed == nil {
 		s := m.strip(p.bus)
 		if ps := *s.players.Load(); !slices.Contains(ps, p) {
 			ps = append(ps[:len(ps):len(ps)], p)
@@ -87,13 +87,13 @@ func (m *mixer) strip(b *Bus) *strip {
 }
 
 // register remembers a player that has a goroutine to stop.
-func (m *mixer) register(p *Player) bool {
+func (m *mixer) register(p *Player) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.closed {
+	if m.closed == nil {
 		m.all[p] = struct{}{}
 	}
-	return !m.closed
+	return m.closed
 }
 
 func (m *mixer) unregister(p *Player) {
@@ -111,10 +111,11 @@ func (m *mixer) each(fn func(*Player)) {
 	}
 }
 
-// close closes every player, waiting for their sources no longer than grace.
-func (m *mixer) close() {
+// close closes every player with the error why, waiting for their sources no
+// longer than grace.
+func (m *mixer) close(why error) {
 	m.mu.Lock()
-	m.closed = true
+	m.closed = why
 	var ps []*Player
 	for p := range m.all {
 		ps = append(ps, p)
@@ -122,9 +123,9 @@ func (m *mixer) close() {
 	ss := *m.strips.Load()
 	m.mu.Unlock()
 	for _, p := range ps {
-		p.shut()
+		p.shut(why)
 	}
-	m.each((*Player).shut)
+	m.each(func(p *Player) { p.shut(why) })
 	for _, s := range ss {
 		if s.bus != nil {
 			s.bus.detach(s)
@@ -133,8 +134,12 @@ func (m *mixer) close() {
 	limit := time.NewTimer(grace)
 	defer limit.Stop()
 	for _, p := range ps {
+		fed := p.reader()
+		if fed == nil {
+			continue
+		}
 		select {
-		case <-p.fed:
+		case <-fed:
 		case <-limit.C:
 			return
 		}
