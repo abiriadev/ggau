@@ -248,7 +248,7 @@ func TestHomunParseServersAndTraits(t *testing.T) {
 
 		dev := uint32(t.Draw("dev", gen.IntRange(0, 4)))
 		oldDef := uint32(t.Draw("oldDef", gen.IntRange(0, 4)))
-		newDef := uint32(t.Draw("newDef", gen.OneOf(0, 1, 2, 3, int(proto.Undefined))))
+		newDef := t.Draw("newDef", gen.OneOf[uint32](0, 1, 2, 3, proto.Undefined))
 		lb := leftBehind(follows, dev, oldDef, newDef)
 		if follows || newDef == proto.Undefined || newDef == oldDef || dev != oldDef {
 			t.Always("not_left_behind", !lb)
