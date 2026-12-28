@@ -1,6 +1,6 @@
-// Package aac decodes AAC audio files that are ADTS streams (.aac). A Reader
-// implements ggau.Source, ggau.Seeker and ggau.Sized. It reads AAC-LC, HE-AAC
-// and HE-AAC v2, of one or two channels.
+// Package aac decodes AAC audio files: MP4 files (.m4a) and ADTS streams
+// (.aac). A Reader implements ggau.Source, ggau.Seeker and ggau.Sized. It
+// reads AAC-LC, HE-AAC and HE-AAC v2, of one or two channels.
 package aac
 
 import (
@@ -24,6 +24,9 @@ var (
 )
 
 const (
+	// maxUnit is the size of the largest access unit: 6144 bits for each of 8
+	// channels, and some room for other data.
+	maxUnit = 64 << 10
 	// maxChannels is how many a file may have.
 	maxChannels = 2
 	// probed is how many units are decoded to learn the format. HE-AAC may
@@ -37,10 +40,25 @@ const (
 	prerollHE = 32
 )
 
+// units are the access units of a file, each of which decodes to the same
+// number of frames.
+type units interface {
+	// next returns the next one, valid until the next call. It is nil if it is
+	// damaged. The error is io.EOF at the end. After a cancel it can be called
+	// again.
+	next(ctx context.Context) ([]byte, error)
+	// seek goes to a unit by its number, up to count.
+	seek(ctx context.Context, n int64) error
+	// count is -1 if it is unknown.
+	count() int64
+	// decode is the decoder's method for them.
+	decode(dec *aac.Decoder, dst []float32, unit []byte) ([]float32, error)
+}
+
 // Reader decodes an AAC file. It implements ggau.Source, ggau.Seeker and
 // ggau.Sized.
 type Reader struct {
-	units    *adts
+	units    units
 	seekable bool
 	config   aac.Config
 	dec      *aac.Decoder
@@ -67,18 +85,35 @@ var (
 )
 
 // NewReader reads the headers of an AAC file from r. Seeking works if r is a
-// usable io.Seeker. The Reader never closes r.
+// usable io.Seeker, which an MP4 file needs in any case. The Reader never
+// closes r.
 func NewReader(r io.Reader) (*Reader, error) {
 	if r == nil {
 		return nil, invalid("nil reader")
 	}
 	ctx := context.Background()
 	in := newInput(r)
-	s, err := newADTS(ctx, in)
-	if err != nil {
+	head, err := in.br.Peek(8)
+	if err != nil && err != io.EOF {
 		return nil, classifyErr(err)
 	}
-	d := &Reader{units: s, seekable: in.s != nil, config: s.config, end: -1}
+	d := &Reader{seekable: in.s != nil, end: -1}
+	if len(head) == 8 && string(head[4:]) == "ftyp" {
+		if !d.seekable {
+			return nil, unsupported("an MP4 file from a reader that cannot seek")
+		}
+		f, err := readMP4(in)
+		if err != nil {
+			return nil, classifyErr(err)
+		}
+		d.units, d.config = f, f.config
+	} else {
+		s, err := newADTS(ctx, in)
+		if err != nil {
+			return nil, classifyErr(err)
+		}
+		d.units, d.config = s, s.config
+	}
 	if err := d.probe(ctx); err != nil {
 		return nil, classifyErr(err)
 	}
@@ -141,7 +176,9 @@ func (d *Reader) probe(ctx context.Context) error {
 			d.size *= 2
 		}
 	}
-	d.size *= int64(d.units.blocks)
+	if s, ok := d.units.(*adts); ok {
+		d.size *= int64(s.blocks)
+	}
 	d.format = ggau.Format{SampleRate: rate, Channels: c.Channels}
 	d.out = make([]float32, d.size*int64(d.format.Channels))
 	return d.units.seek(ctx, 0)

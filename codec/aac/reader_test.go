@@ -3,6 +3,7 @@ package aac_test
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"math"
@@ -80,7 +81,9 @@ func TestReader(t *testing.T) {
 		delay  int       // before them
 		seek   float64   // how far off it may be after a seek
 	}{
+		{"stereo.m4a", load(t, "stereo.m4a"), ggau.Format{SampleRate: 44100, Channels: 2}, 55296, []float64{440, 660}, 1024, 0},
 		{"stereo.aac", load(t, "stereo.aac"), ggau.Format{SampleRate: 44100, Channels: 2}, 55296, []float64{440, 660}, 1024, 0},
+		{"mono.m4a", load(t, "mono.m4a"), ggau.Format{SampleRate: 48000, Channels: 1}, 54272, []float64{220}, 1024, 0},
 		{"he.aac", repeat(load(t, "he.aac"), 12), ggau.Format{SampleRate: 44100, Channels: 2}, 12 * 18432, nil, 0, 0.03},
 		{"hev2.aac", repeat(load(t, "hev2.aac"), 12), ggau.Format{SampleRate: 44100, Channels: 2}, 12 * 20480, nil, 0, 0.03},
 	} {
@@ -141,6 +144,20 @@ func TestReader(t *testing.T) {
 	}
 }
 
+// change returns data with b written some bytes after the first name.
+func change(t testing.TB, data []byte, name string, after int, b ...byte) []byte {
+	t.Helper()
+	at := bytes.Index(data, []byte(name))
+	if at < 0 {
+		t.Fatalf("no %s", name)
+	}
+	data = slices.Clone(data)
+	copy(data[at+4+after:], b)
+	return data
+}
+
+func u32(v uint32) []byte { return binary.BigEndian.AppendUint32(nil, v) }
+
 // frames splits an ADTS stream.
 func frames(data []byte) (out [][]byte) {
 	for len(data) >= 7 {
@@ -152,26 +169,64 @@ func frames(data []byte) (out [][]byte) {
 }
 
 func TestDamage(t *testing.T) {
-	all := frames(load(t, "stereo.aac"))
-	full := readAll(t, open(t, bytes.NewReader(slices.Concat(all...))), 4096)
-	junk := bytes.Repeat([]byte{0xff, 0xf1, 0}, 500)
-	tag := append([]byte("ID3\x04\x00\x00\x00\x00\x01\x00"), make([]byte, 128)...)
-	for name, tc := range map[string]struct {
-		data []byte
-		want []float32
-	}{
-		"junk between":   {slices.Concat(slices.Concat(all[:20]...), junk, slices.Concat(all[20:]...)), full},
-		"junk before":    {slices.Concat(junk, slices.Concat(all...)), full},
-		"tags":           {slices.Concat(tag, slices.Concat(all...), []byte("TAG"), make([]byte, 125)), full},
-		"half a frame":   {slices.Concat(slices.Concat(all[:20]...), all[20][:9]), full[:2*20*1024]},
-		"only one frame": {all[0], full[:2*1024]},
-	} {
-		for _, src := range []io.Reader{bytes.NewReader(tc.data), stream(tc.data)} {
-			if got := readAll(t, open(t, src), 4096); apart(got, tc.want) != 0 {
-				t.Errorf("%s: %d frames, want %d", name, len(got)/2, len(tc.want)/2)
+	data := load(t, "stereo.m4a")
+	full := readAll(t, open(t, bytes.NewReader(data)), 4096)
+	t.Run("mp4", func(t *testing.T) {
+		// A damaged unit is silent, or wrong, but nothing moves.
+		bad := change(t, data, "mdat", 4000, bytes.Repeat([]byte{0xff}, 300)...)
+		r := open(t, bytes.NewReader(bad))
+		got := readAll(t, r, 4096)
+		if len(got) != len(full) || apart(got, full) == 0 {
+			t.Fatalf("%d frames, want %d", len(got)/2, len(full)/2)
+		}
+		if d := apart(got[2*45000:], full[2*45000:]); d != 0 {
+			t.Errorf("%v off after the damage", d)
+		}
+	})
+	t.Run("cut off", func(t *testing.T) {
+		// The index comes first, and the end of the audio is missing.
+		at := bytes.Index(data, []byte("moov")) - 4
+		start := bytes.Index(data, []byte("mdat")) - 4
+		index := slices.Clone(data[at:])
+		shift := uint32(len(index))
+		stco := index[bytes.Index(index, []byte("stco"))+8:]
+		for i := range int(binary.BigEndian.Uint32(stco)) {
+			q := stco[4+4*i:]
+			binary.BigEndian.PutUint32(q, binary.BigEndian.Uint32(q)+shift)
+		}
+		fast := slices.Concat(data[:start], index, data[start:at])
+		if got := readAll(t, open(t, bytes.NewReader(fast)), 4096); apart(got, full) != 0 {
+			t.Fatal("an index at the start makes a difference")
+		}
+		r := open(t, bytes.NewReader(fast[:len(fast)-3000]))
+		n, _ := r.Frames()
+		got := readAll(t, r, 4096)
+		if len(got) != 2*int(n) || len(got) == 0 || len(got) >= len(full) || apart(got, full[:len(got)]) != 0 {
+			t.Errorf("%d frames of %d, %d said", len(got)/2, len(full)/2, n)
+		}
+	})
+	t.Run("adts", func(t *testing.T) {
+		all := frames(load(t, "stereo.aac"))
+		full := readAll(t, open(t, bytes.NewReader(slices.Concat(all...))), 4096)
+		junk := bytes.Repeat([]byte{0xff, 0xf1, 0}, 500)
+		tag := append([]byte("ID3\x04\x00\x00\x00\x00\x01\x00"), make([]byte, 128)...)
+		for name, tc := range map[string]struct {
+			data []byte
+			want []float32
+		}{
+			"junk between":   {slices.Concat(slices.Concat(all[:20]...), junk, slices.Concat(all[20:]...)), full},
+			"junk before":    {slices.Concat(junk, slices.Concat(all...)), full},
+			"tags":           {slices.Concat(tag, slices.Concat(all...), []byte("TAG"), make([]byte, 125)), full},
+			"half a frame":   {slices.Concat(slices.Concat(all[:20]...), all[20][:9]), full[:2*20*1024]},
+			"only one frame": {all[0], full[:2*1024]},
+		} {
+			for _, src := range []io.Reader{bytes.NewReader(tc.data), stream(tc.data)} {
+				if got := readAll(t, open(t, src), 4096); apart(got, tc.want) != 0 {
+					t.Errorf("%s: %d frames, want %d", name, len(got)/2, len(tc.want)/2)
+				}
 			}
 		}
-	}
+	})
 }
 
 // endless is data that goes on with junk, and cancels after some reads of it.
@@ -232,36 +287,47 @@ func (f *flaky) Seek(offset int64, whence int) (int64, error) {
 
 func TestFailedSeek(t *testing.T) {
 	// Longer than what is buffered.
-	f := &flaky{Reader: bytes.NewReader(repeat(load(t, "stereo.aac"), 12))}
-	r := open(t, f)
-	total := len(readAll(t, r, 512)) / 2
-	f.broken = true
-	err := r.SeekFrame(context.Background(), 1000)
-	if err == nil {
-		t.Fatal("the seek succeeded")
-	}
-	if _, err := r.ReadFrames(context.Background(), make([]float32, 16)); err == nil || err == io.EOF {
-		t.Errorf("ReadFrames after a failed seek: %v", err)
-	}
-	f.broken = false
-	if err := r.SeekFrame(context.Background(), 1000); err != nil {
-		t.Fatal(err)
-	}
-	if got := len(readAll(t, r, 512)) / 2; got != total-1000 {
-		t.Errorf("%d frames after another seek", got)
+	for name, data := range map[string][]byte{"adts": repeat(load(t, "stereo.aac"), 12), "mp4": load(t, "stereo.m4a")} {
+		f := &flaky{Reader: bytes.NewReader(data)}
+		r := open(t, f)
+		total := len(readAll(t, r, 512)) / 2
+		f.broken = true
+		err := r.SeekFrame(context.Background(), 1000)
+		if err == nil {
+			t.Fatalf("%s: the seek succeeded", name)
+		}
+		if _, err := r.ReadFrames(context.Background(), make([]float32, 16)); err == nil || err == io.EOF {
+			t.Errorf("%s: ReadFrames after a failed seek: %v", name, err)
+		}
+		f.broken = false
+		if err := r.SeekFrame(context.Background(), 1000); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(readAll(t, r, 512)) / 2; got != total-1000 {
+			t.Errorf("%s: %d frames after another seek", name, got)
+		}
 	}
 }
 
 func TestErrors(t *testing.T) {
-	data := load(t, "stereo.aac")
+	data := load(t, "stereo.m4a")
 	for name, tc := range map[string]struct {
 		r    io.Reader
 		want error
 	}{
-		"nil":          {nil, aac.ErrInvalid},
-		"empty":        {bytes.NewReader(nil), aac.ErrInvalid},
-		"text":         {bytes.NewReader([]byte("this is not an AAC file at all")), aac.ErrInvalid},
-		"half a frame": {bytes.NewReader(data[:20]), aac.ErrInvalid},
+		"nil":             {nil, aac.ErrInvalid},
+		"empty":           {bytes.NewReader(nil), aac.ErrInvalid},
+		"text":            {bytes.NewReader([]byte("this is not an AAC file at all")), aac.ErrInvalid},
+		"half a frame":    {bytes.NewReader(load(t, "stereo.aac")[:20]), aac.ErrInvalid},
+		"an MP4 stream":   {stream(data), aac.ErrUnsupported},
+		"no index":        {bytes.NewReader(data[:bytes.Index(data, []byte("moov"))-4]), aac.ErrInvalid},
+		"half an index":   {bytes.NewReader(data[:len(data)-50]), aac.ErrInvalid},
+		"other audio":     {bytes.NewReader(change(t, data, "mp4a", -4, []byte("alac")...)), aac.ErrUnsupported},
+		"no audio track":  {bytes.NewReader(change(t, data, "soun", -4, []byte("vide")...)), aac.ErrInvalid},
+		"no sizes":        {bytes.NewReader(change(t, data, "stsz", -4, []byte("free")...)), aac.ErrInvalid},
+		"no units":        {bytes.NewReader(change(t, data, "stsz", 8, u32(0)...)), aac.ErrInvalid},
+		"no chunks":       {bytes.NewReader(change(t, data, "stco", -4, []byte("free")...)), aac.ErrInvalid},
+		"many same units": {bytes.NewReader(change(t, data, "stsz", 4, slices.Concat(u32(1), u32(math.MaxUint32))...)), aac.ErrInvalid},
 	} {
 		start := time.Now()
 		if _, err := aac.NewReader(tc.r); !errors.Is(err, tc.want) {
@@ -289,7 +355,7 @@ func TestErrors(t *testing.T) {
 }
 
 func TestPlays(t *testing.T) {
-	data := load(t, "stereo.aac")
+	data := load(t, "stereo.m4a")
 	clip, err := ggau.Decode(context.Background(), open(t, bytes.NewReader(data)))
 	if err != nil || clip.Frames() != 60187 { // at 48 kHz
 		t.Fatalf("Decode: %d frames, %v", clip.Frames(), err)
@@ -309,15 +375,19 @@ func TestPlays(t *testing.T) {
 // Whatever a file holds, reading it ends, samples are finite, and it is as
 // long as it says.
 func TestHomunAACTamper(t *testing.T) {
-	names := []string{"stereo.aac", "he.aac", "hev2.aac"}
+	names := []string{"stereo.m4a", "mono.m4a", "stereo.aac", "he.aac", "hev2.aac"}
 	files := make([][]byte, len(names))
 	for i, name := range names {
 		files[i] = load(t, name)
 	}
 	homun.Check(t, func(t *homun.T) {
 		data := slices.Clone(files[t.Draw("file", gen.IntRange(0, len(files)-1))])
+		lo := 0
+		if at := bytes.Index(data, []byte("moov")); at >= 0 && t.Draw("index", gen.Bool()) {
+			lo = at - 4
+		}
 		for range t.Draw("changes", gen.IntRange(1, 6)) {
-			data[t.Draw("at", gen.IntRange(0, len(data)-1))] = byte(t.Draw("value", gen.IntRange(0, 255)))
+			data[t.Draw("at", gen.IntRange(lo, len(data)-1))] = byte(t.Draw("value", gen.IntRange(0, 255)))
 		}
 		if t.Draw("cut", gen.Bool()) {
 			data = data[:t.Draw("size", gen.IntRange(0, len(data)))]
@@ -359,7 +429,7 @@ func TestHomunAACTamper(t *testing.T) {
 }
 
 func BenchmarkReader(b *testing.B) {
-	for _, name := range []string{"stereo.aac", "he.aac"} {
+	for _, name := range []string{"stereo.m4a", "he.aac"} {
 		b.Run(name, func(b *testing.B) {
 			data := load(b, name)
 			for b.Loop() {
