@@ -515,6 +515,35 @@ func TestCancelInJunk(t *testing.T) {
 	}
 }
 
+// turning is a context that is canceled when it has been asked some times.
+type turning struct {
+	context.Context
+	asks int
+}
+
+func (c *turning) Err() error {
+	if c.asks--; c.asks < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestCancelAtStart(t *testing.T) {
+	data := load(t, "stereo.aac")
+	want := readAll(t, open(t, bytes.NewReader(data)), 4096)
+	for asks := range 8 {
+		r := open(t, stream(data))
+		buf := make([]float32, 2*4096)
+		n, err := r.ReadFrames(&turning{context.Background(), asks}, buf)
+		if err != context.Canceled {
+			t.Fatalf("%d: %v", asks, err)
+		}
+		if got := append(buf[:2*n:2*n], readAll(t, r, 4096)...); apart(got, want) != 0 {
+			t.Errorf("canceled at %d: %d frames, want %d", asks, len(got)/2, len(want)/2)
+		}
+	}
+}
+
 // flaky fails to seek while broken.
 type flaky struct {
 	*bytes.Reader
