@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"sync/atomic"
 
 	"github.com/ironpark/ggau"
@@ -23,10 +24,12 @@ const DefaultResolution = 512
 const Mix = -1
 
 const (
-	factor    = 4 // buckets of one level in a bucket of the next
-	levels    = 12
-	chunkSize = 1024 // buckets
-	maxRes    = 1 << 16
+	factor     = 4 // buckets of one level in a bucket of the next (1 << factorShift)
+	levels     = 12
+	chunkShift = 10
+	chunkSize  = 1 << chunkShift // 1024 buckets
+	chunkMask  = chunkSize - 1
+	maxRes     = 1 << 16
 )
 
 // Config sets up a Peaks. The zero value is ready to use.
@@ -71,12 +74,14 @@ type level struct {
 }
 
 func (l *level) at(i int64, ch, c int) bucket {
-	return (*l.chunks.Load())[i/chunkSize][int(i%chunkSize)*ch+c]
+	u := uint64(i)
+	return (*l.chunks.Load())[u>>chunkShift][int(u&chunkMask)*ch+c]
 }
 
 func (l *level) add(b []bucket) {
 	n, ch := l.n.Load(), len(b)
-	if n%chunkSize == 0 {
+	u := uint64(n)
+	if u&chunkMask == 0 {
 		var list [][]bucket
 		if p := l.chunks.Load(); p != nil {
 			list = *p
@@ -85,7 +90,7 @@ func (l *level) add(b []bucket) {
 		list = append(list, make([]bucket, chunkSize*ch))
 		l.chunks.Store(&list)
 	}
-	copy((*l.chunks.Load())[n/chunkSize][int(n%chunkSize)*ch:], b)
+	copy((*l.chunks.Load())[u>>chunkShift][int(u&chunkMask)*ch:], b)
 	l.n.Store(n + 1)
 }
 
@@ -260,17 +265,6 @@ func (t *total) add(b bucket, weight float64) {
 	t.weight += weight
 }
 
-func (t *total) peak() Peak {
-	if t.weight == 0 {
-		return Peak{}
-	}
-	return Peak{
-		Min: float32(t.min) / math.MaxInt16,
-		Max: float32(t.max) / math.MaxInt16,
-		RMS: float32(math.Sqrt(t.power/t.weight) / math.MaxUint16),
-	}
-}
-
 // Format is the audio's format, or the zero Format before Start.
 func (p *Peaks) Format() ggau.Format {
 	if f := p.format.Load(); f != nil {
@@ -297,45 +291,177 @@ func (p *Peaks) Read(dst []Peak, channel int, from, to int64) {
 	clear(dst)
 	frames := p.frames.Load() // before the format and the buckets it promises
 	ch := p.Format().Channels
-	if channel < Mix || channel >= ch || to <= from || frames == 0 {
+	if channel < Mix || channel >= ch || to <= from || frames == 0 || len(dst) == 0 {
 		return
 	}
-	first, last := channel, channel
-	if channel == Mix {
-		first, last = 0, ch-1
+	var levelN [levels]int64
+	var levelChunks [levels][][]bucket
+	for l := range levels {
+		n := p.level[l].n.Load()
+		levelN[l] = n
+		if n > 0 {
+			if cp := p.level[l].chunks.Load(); cp != nil {
+				levelChunks[l] = *cp
+			}
+		}
 	}
+	res := int64(p.res)
+	fullBuckets := frames / res
+	count := (frames + res - 1) / res
 	width := float64(to) - float64(from)
-	edge := func(i int) float64 { return float64(from) + width*float64(i)/float64(len(dst)) }
-	count := (frames + int64(p.res) - 1) / int64(p.res)
+	nCols := float64(len(dst))
+	fFrames := float64(frames)
+
+	if channel == Mix && ch == 2 {
+		a := float64(from)
+		for i := range dst {
+			b := float64(from) + width*float64(i+1)/nCols
+			if b <= 0 || a >= fFrames {
+				a = b
+				continue
+			}
+			lo := int64(max(0, a)) / res
+			hi := count
+			if b < fFrames {
+				hi = int64(b) / res
+			}
+			a = b
+			hi = min(max(hi, lo+1), count)
+
+			mn, mx := int16(math.MaxInt16), int16(math.MinInt16)
+			var power, weight float64
+			if hi <= fullBuckets {
+				for lo < hi {
+					l := min((bits.Len64(uint64(hi-lo))-1)>>1, levels-1)
+					if lo != 0 {
+						if tz := bits.TrailingZeros64(uint64(lo)) >> 1; tz < l {
+							l = tz
+						}
+					}
+					shift := 2 * uint(l)
+					span := int64(1) << shift
+					idx := uint64(lo) >> shift
+					off := int(idx&chunkMask) * 2
+					chunk := levelChunks[l][idx>>chunkShift]
+					b0, b1 := chunk[off], chunk[off+1]
+					mn = min(mn, b0.min, b1.min)
+					mx = max(mx, b0.max, b1.max)
+					r0, r1 := uint32(b0.rms), uint32(b1.rms)
+					w := float64(span)
+					power += float64(uint64(r0)*uint64(r0)+uint64(r1)*uint64(r1)) * w
+					weight += 2 * w
+					lo += span
+				}
+			} else {
+				for lo < hi {
+					l := min((bits.Len64(uint64(hi-lo))-1)>>1, levels-1)
+					if lo != 0 {
+						if tz := bits.TrailingZeros64(uint64(lo)) >> 1; tz < l {
+							l = tz
+						}
+					}
+					for l > 0 && lo>>(2*uint(l)) >= levelN[l] {
+						l--
+					}
+					shift := 2 * uint(l)
+					span := int64(1) << shift
+					idx := uint64(lo) >> shift
+					off := int(idx&chunkMask) * 2
+					chunk := levelChunks[l][idx>>chunkShift]
+					b0, b1 := chunk[off], chunk[off+1]
+					mn = min(mn, b0.min, b1.min)
+					mx = max(mx, b0.max, b1.max)
+					r0, r1 := uint32(b0.rms), uint32(b1.rms)
+					w := float64(min(span*res, frames-lo*res))
+					power += float64(uint64(r0)*uint64(r0)+uint64(r1)*uint64(r1)) * w
+					weight += 2 * w
+					lo += span
+				}
+			}
+			if weight > 0 {
+				dst[i] = Peak{
+					Min: float32(mn) / math.MaxInt16,
+					Max: float32(mx) / math.MaxInt16,
+					RMS: float32(math.Sqrt(power/weight) / math.MaxUint16),
+				}
+			}
+		}
+		return
+	}
+
+	c := channel
+	if channel == Mix {
+		c = 0
+	}
+	a := float64(from)
 	for i := range dst {
-		a, b := edge(i), edge(i+1)
-		if b <= 0 || a >= float64(frames) {
+		b := float64(from) + width*float64(i+1)/nCols
+		if b <= 0 || a >= fFrames {
+			a = b
 			continue
 		}
-		lo := int64(max(0, a)) / int64(p.res)
-		hi := int64(min(b, float64(frames))) / int64(p.res)
-		if b >= float64(frames) {
-			hi = count
+		lo := int64(max(0, a)) / res
+		hi := count
+		if b < fFrames {
+			hi = int64(b) / res
 		}
-		var t total
-		for c := first; c <= last; c++ {
-			p.gather(&t, lo, min(max(hi, lo+1), count), frames, ch, c)
-		}
-		dst[i] = t.peak()
-	}
-}
+		a = b
+		hi = min(max(hi, lo+1), count)
 
-// gather adds up the finest buckets from lo up to hi, taking the largest
-// buckets that fit.
-func (p *Peaks) gather(t *total, lo, hi, frames int64, ch, c int) {
-	for lo < hi {
-		l, span := 0, int64(1)
-		for l+1 < levels && lo%(span*factor) == 0 && lo+span*factor <= hi && lo/(span*factor) < p.level[l+1].n.Load() {
-			l++
-			span *= factor
+		mn, mx := int16(math.MaxInt16), int16(math.MinInt16)
+		var power, weight float64
+		if hi <= fullBuckets {
+			for lo < hi {
+				l := min((bits.Len64(uint64(hi-lo))-1)>>1, levels-1)
+				if lo != 0 {
+					if tz := bits.TrailingZeros64(uint64(lo)) >> 1; tz < l {
+						l = tz
+					}
+				}
+				shift := 2 * uint(l)
+				span := int64(1) << shift
+				idx := uint64(lo) >> shift
+				off := int(idx&chunkMask)*ch + c
+				bk := levelChunks[l][idx>>chunkShift][off]
+				mn = min(mn, bk.min)
+				mx = max(mx, bk.max)
+				r := uint32(bk.rms)
+				w := float64(span)
+				power += float64(uint64(r)*uint64(r)) * w
+				weight += w
+				lo += span
+			}
+		} else {
+			for lo < hi {
+				l := min((bits.Len64(uint64(hi-lo))-1)>>1, levels-1)
+				if lo != 0 {
+					if tz := bits.TrailingZeros64(uint64(lo)) >> 1; tz < l {
+						l = tz
+					}
+				}
+				for l > 0 && lo>>(2*uint(l)) >= levelN[l] {
+					l--
+				}
+				shift := 2 * uint(l)
+				span := int64(1) << shift
+				idx := uint64(lo) >> shift
+				off := int(idx&chunkMask)*ch + c
+				bk := levelChunks[l][idx>>chunkShift][off]
+				mn = min(mn, bk.min)
+				mx = max(mx, bk.max)
+				r := uint32(bk.rms)
+				w := float64(min(span*res, frames-lo*res))
+				power += float64(uint64(r)*uint64(r)) * w
+				weight += w
+				lo += span
+			}
 		}
-		weight := min(span*int64(p.res), frames-lo*int64(p.res))
-		t.add(p.level[l].at(lo/span, ch, c), float64(weight))
-		lo += span
+		if weight > 0 {
+			dst[i] = Peak{
+				Min: float32(mn) / math.MaxInt16,
+				Max: float32(mx) / math.MaxInt16,
+				RMS: float32(math.Sqrt(power/weight) / math.MaxUint16),
+			}
+		}
 	}
 }
