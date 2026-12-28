@@ -200,19 +200,23 @@ type Block struct {
 eng := ggau.New(ggau.Config{}) // 장치는 처음 쓸 때 연다
 defer eng.Close()
 cancel := eng.Subscribe(handle) // 여러 곳에서 따로 구독할 수 있다
+cancelDev := ggau.On(eng, func(ggau.DevicesChanged) { /* 장치 목록 갱신 */ })
 
-music := eng.NewBus("music")
+music := ggau.NewBus("music")
 eng.Play(click) // 메모리에 디코드한 Clip
 
-p := eng.NewPlayer(src, ggau.OnBus(music))
+p := eng.NewPlayer(src, ggau.OnBus(music), ggau.WithLoop(false), ggau.OnState(onState))
 defer p.Close()
 p.Play()
 err := p.Seek(30 * time.Second) // CanSeek가 false면 바로 오류를 내고 재생은 계속한다
 p.FadeTo(0, 300*time.Millisecond)
-pos, ok := p.Position() // 추정 청취 위치. 알 수 없으면 ok가 false
+p.SetMuted(true)        // 볼륨을 유지한 채 짧은 램프로 음소거
+pos := p.Position()     // 추정 청취 위치
 <-p.Done()
 err = p.Err()
 ```
+
+`Engine`, `Bus`, `Player` 모두 `Volume`/`SetVolume`/`FadeTo`/`Muted`/`SetMuted`를 갖는다. `Format.Frames`와 `Format.Duration`으로 시간과 프레임을 변환한다.
 
 ### 6.3 녹음
 
@@ -239,10 +243,11 @@ peer := voice.NewReceiver(voice.ReceiverConfig{}) // Receiver는 Source이고 Li
 call.NewPlayer(peer).Play()                       // 상대방마다 하나씩
 peer.Push(packet, arrived)
 
-call.SetMuted(true) // 송신만 무음으로 바꾼다. 장치와 AEC는 계속 돈다
-call.Echo()         // Unknown, Unavailable, Inactive, Active
-call.Stats()        // 끊긴 횟수, 버퍼 길이, 손실
-<-call.Done()       // Close를 불렀거나 장치가 사라졌다. 이유는 call.Err()
+call.SetMuted(true)             // 송신만 무음으로 바꾼다. 장치와 AEC는 계속 돈다
+call.SetDevices(newMic, newSpk) // 통화 중 입출력 장치를 한 번에 바꾼다
+call.Echo()                     // Unknown, Unavailable, Inactive, Active
+call.Stats()                    // 끊긴 횟수, 버퍼 길이, 손실
+<-call.Done()                   // Close를 불렀거나 장치가 사라졌다. 이유는 call.Err()
 ```
 
 `Record`는 여러 번 부를 수 있어, 통화하면서 내 음성을 파일로도 남기고 따로 멈출 수 있다. 세션이 죽으면 그 플레이어와 녹음도 같은 이유로 끝난다. 상대방까지 섞은 녹음은 12절의 질문으로 남긴다.
@@ -262,7 +267,7 @@ call.Stats()        // 끊긴 횟수, 버퍼 길이, 손실
 
 ### 6.6 장치
 
-- `Devices(kind)`로 목록을 얻고 변경은 `Subscribe`로 받는다. 브라우저는 권한을 받기 전에는 목록이 불완전하므로 이를 결과에 표시한다.
+- `Devices(ctx, kind)`는 `DeviceList`(`Devices`, `Incomplete`, `Default()`)를 돌려주며 변경은 `Subscribe` 또는 `ggau.On[DevicesChanged]`로 받는다. 브라우저는 권한을 받기 전에는 목록이 불완전하므로 `Incomplete`로 표시한다.
 - 기본 장치를 쓰는 스트림은 기본 장치를 따라간다. OS가 옮겨 주면 그대로 두고, 아니면 드라이버가 알려 엔진이 다시 연다.
 - 장치가 사라졌는지는 드라이버의 `ErrNoDevice`만으로 판단한다. 목록은 화면에 보여 주는 용도이며, 목록에 없는 장치도 ID로 열 수 있다.
 - 다시 열면 될 만한 문제는 `ErrDeviceChanged`로 구분해 간격을 늘리며 재시도한다. 그동안 새로 부른 효과음은 쌓지 않고 버린다.
@@ -314,7 +319,7 @@ call.Stats()        // 끊긴 횟수, 버퍼 길이, 손실
 
 - **파일:** 재생과 별개의 `Source`를 열어 백그라운드에서 여러 해상도의 min/max/RMS를 만들고 캐시한다. 화면은 확대 수준에 맞는 단계만 읽는다.
 - **녹음 중:** 같은 구조에 이어 붙인다. 누락 구간도 자리를 차지해 파일과 시간축이 맞는다.
-- **한계:** 가장 촘촘한 단계가 512프레임(약 10ms)이다. 이보다 확대하면 화면이 원본 샘플을 읽어 그려야 한다.
+- **한계:** 가장 촘촘한 단계가 512프레임(약 10ms)이다. 이보다 확대하면 화면이 원본 샘플을 읽어 그려야 한다(`Clip.ReadFramesAt` 또는 `Source`).
 - **레벨:** 오디오 쪽은 최신 peak과 RMS만 갱신한다. 화면이 읽는 주기와 무관하다.
 
 ## 9. ggui 연동

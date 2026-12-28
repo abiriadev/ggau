@@ -3,7 +3,8 @@
 Audio playback, recording and voice calls for Go, without cgo.
 
 - **macOS**: CoreAudio. **Windows**: WASAPI. **Linux**: PulseAudio, PipeWire or ALSA.
-- Players with seek, fades and buses; recording to any sink; level meters.
+- Players with seek, seamless loops, fades, mute, state callbacks and buses;
+  recording to any sink; level meters.
 - Calls with the system's echo cancellation, Opus, a jitter buffer and clock
   correction. The network is up to the app.
 - Waveform data for drawing, and virtual devices for tests.
