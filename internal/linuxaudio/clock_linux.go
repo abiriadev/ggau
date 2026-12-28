@@ -36,10 +36,11 @@ type captureClock struct {
 	gap    int64     // lost frames not yet handed to the caller
 
 	// For report.
-	skew     int64 // server's frame number minus ours
-	haveSkew bool
-	off      time.Duration // the last report's distance from origin, if beyond clockSlack
-	doubt    int64         // frame count when the device paused or changed, or -1
+	skew        int64 // server's frame number minus ours
+	haveSkew    bool
+	off         time.Duration // the last report's distance from origin, if beyond clockSlack
+	interrupted bool          // the device paused or changed since the last settled report
+	doubt       int64         // frame count when the device paused or changed
 
 	// For track.
 	restarted bool
@@ -49,7 +50,7 @@ func (c *captureClock) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.frames, c.origin, c.rough, c.gap = 0, time.Time{}, false, 0
-	c.haveSkew, c.off, c.doubt, c.restarted = false, 0, -1, false
+	c.haveSkew, c.off, c.interrupted, c.doubt, c.restarted = false, 0, false, 0, false
 }
 
 // next accounts for n frames, the last of which was captured, or at least
@@ -105,14 +106,14 @@ func (c *captureClock) track(first time.Time) {
 func (c *captureClock) interrupt() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.doubt = c.frames
+	c.interrupted, c.doubt = true, c.frames
 }
 
 // wantsReport tells whether audio came after an interruption.
 func (c *captureClock) wantsReport() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.doubt >= 0 && c.frames > c.doubt
+	return c.interrupted && c.frames > c.doubt
 }
 
 // report takes a server's word that at the time at, it had recorded frames up
@@ -138,7 +139,7 @@ func (c *captureClock) report(at time.Time, latency time.Duration, written, read
 		return
 	}
 	d := origin.Sub(c.origin)
-	sure := c.doubt >= 0 && c.frames > c.doubt || c.off != 0 && (d-c.off).Abs() <= clockSlack/2
+	sure := c.interrupted && c.frames > c.doubt || c.off != 0 && (d-c.off).Abs() <= clockSlack/2
 	switch {
 	case d.Abs() < clockSlack:
 		c.origin = c.origin.Add(d / 8)
@@ -149,8 +150,8 @@ func (c *captureClock) report(at time.Time, latency time.Duration, written, read
 	default:
 		c.off = d // wait for a second report to agree
 	}
-	if c.frames > c.doubt {
-		c.doubt = -1
+	if c.interrupted && c.frames > c.doubt {
+		c.interrupted = false
 	}
 }
 

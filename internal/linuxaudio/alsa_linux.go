@@ -532,7 +532,9 @@ func (t *throttle) reset() { t.budget, t.last = t.limit, time.Time{} }
 
 func (t *throttle) refill(now time.Time) {
 	if !t.last.IsZero() {
-		t.budget = min(t.limit, t.budget+now.Sub(t.last).Seconds()*throttleRate)
+		if d := now.Sub(t.last); d > 0 {
+			t.budget = min(t.limit, t.budget+d.Seconds()*throttleRate)
+		}
 	}
 	t.last = now
 }
