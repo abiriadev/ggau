@@ -273,7 +273,7 @@ call.Stats()        // 끊긴 횟수, 버퍼 길이, 손실
 | 플랫폼 | 방법 | 상태 |
 |---|---|---|
 | macOS | VoiceProcessingIO 오디오 유닛(VPIO) | 서로 다른 입출력 장치에서 양방향 동작과 에코 감소를 **확인**했다. 감소량은 다시 재야 한다(A.3). 블루투스, 통화 중 장치 변경, 동시 발화는 **미확인**. |
-| Windows | WASAPI 통화 범주. 기준 출력은 `IAcousticEchoCancellationControl`로 지정 | 이 인터페이스는 빌드 22621부터이고([문서][win-aec]) 장치가 지원하지 않을 수 있다. 적용 여부는 [`IAudioEffectsManager`][win-fx]로 읽는다. 구현했으나 모두 **미확인**이며, Windows 10은 `Unknown`이 될 것으로 본다. |
+| Windows | WASAPI 통화 범주. 기준 출력은 `IAcousticEchoCancellationControl`로 지정 | 이 인터페이스는 빌드 22621부터이고([문서][win-aec]) 장치가 지원하지 않을 수 있다. 적용 여부는 [`IAudioEffectsManager`][win-fx]로 읽는다. 에코 제거가 없는 장치를 `Unavailable`로 읽는 것까지 **확인**했다. 켜고 끄기, 실제 에코 감소, Windows 10은 **미확인**이다. |
 | Linux | PipeWire나 PulseAudio의 echo-cancel 가상 장치 | [모듈][pw-aec]이 있다. 마이크와 출력을 모두 가상 장치로 보내야 한다. 이미 있는 쌍을 찾아 쓰고, 사용자의 소리 설정은 바꾸지 않는다. 컨테이너에서 연결은 **확인**했고 실제 에코 감소는 **미확인**이다. |
 
 - 상태는 `Unknown`, `Unavailable`, `Off`, `On`이다. `On`은 OS가 켰다는 뜻이며 에코가 실제로 사라졌다는 보장은 아니다.
@@ -370,7 +370,7 @@ ui.Slider(track.Progress(), 0, 1).Step(0).OnCommit(track.SeekProgress)
 |---|---|
 | 믹서 고루틴이 80ms 넘게 늦어 통화 음성이 빈다. | 스레드 고정과 QoS는 도움이 되지 않았다(A.5). 버퍼를 100ms까지 늘려 버티고, 부족하면 네이티브를 다시 검토한다. |
 | 앱이 늘린 P까지 채워 콜백이 밀린다. | 통계로 알리고 문서에 적는다. |
-| 저사양 기기와 Windows에서 결과가 다르다. | 4코어급 기기와 실제 Windows, Linux에서 A.1을 다시 잰다. |
+| 저사양 기기와 Windows에서 결과가 다르다. | Windows 데스크톱에서는 문제가 없었다(A.7). 4코어급 기기와 실제 Linux에서 다시 잰다. |
 | 블루투스 헤드셋에서 형식이 바뀌거나 AEC가 나빠진다. | 실제 헤드셋으로 확인한다. |
 
 열린 질문:
@@ -387,14 +387,14 @@ ui.Slider(track.Progress(), 0, 1).Step(0).OnCommit(track.SeekProgress)
 | | 재생 | 녹음 | 통화 입출력 | 에코 감소 | 장치 변경 |
 |---|---|---|---|---|---|
 | macOS (arm64) | 실제 장치 | 실제 장치 | 실제 장치 | 재측정 필요 | 가상 테스트만 |
-| Windows | 실행 전 | 실행 전 | 실행 전 | 실행 전 | 실행 전 |
+| Windows (amd64) | 실제 장치 | 스테레오 믹스 | 스테레오 믹스 | 미확인 | 실행 전 |
 | Linux | 가상 장치 | 가상 장치 | 가상 장치 | 미확인 | 가상 장치 |
 
-"가상 장치"는 컨테이너 안의 실제 사운드 서버에 가상 스피커와 마이크를 붙인 것이다. macOS의 amd64는 빌드만 확인했다.
+"스테레오 믹스"는 마이크 대신 PC에서 나는 소리를 입력으로 쓴 것이다. "가상 장치"는 컨테이너 안의 실제 사운드 서버에 가상 스피커와 마이크를 붙인 것이다. macOS의 amd64는 빌드만 확인했다.
 
 남은 일:
 
-1. Windows에서 드라이버를 실행해 검증한다.
+1. Windows에서 실제 마이크, 에코 제거, 장치 변경을 확인한다.
 2. macOS의 에코 감소량을 다시 재고, 블루투스와 장치 변경을 확인한다.
 3. 실제 Linux 기기와 4코어급 기기에서 재고, 두 기기 간 실제 통화를 해 본다.
 4. ggui에 `ggui/audio`를 만든다.
@@ -500,6 +500,23 @@ USB 마이크(Shure MV7)와 Mac Studio 내장 스피커로 6초짜리 합성 음
 | 10초마다 150ms 멈춤 | 33ms | 154ms | 57 | 2.0초 |
 
 클럭 차이가 ±500ppm까지 나도, 말 사이에 쉬는 틈이 있든 없든 30분 동안 끊김과 손실이 없었다. 처음 5분은 추정이 덜 되어 음높이가 그 차이만큼 어긋난다. 통화 도중 지터가 20~60ms로 커지면 알아채는 2분 동안 최대 13번 끊기고 그 뒤로는 끊기지 않았다. 실제 Opus를 거친 지연은 23.5ms였고, 패킷마다 할당하는 메모리는 없다.
+
+### A.7 Windows
+
+Windows 11 빌드 26300, Threadripper PRO 7965WX(48스레드), Go 1.27.1에서 쟀다. 부하는 계산 고루틴 48개다.
+
+| 항목 | 한가할 때 | 부하 |
+|---|---|---|
+| 재생 큐에 남은 최소량, 버퍼 100ms | 90ms | 90ms |
+| 재생 큐에 남은 최소량, 버퍼 50ms | 40ms | 40ms |
+| 재생 지연, 버퍼 100ms | 119~121ms | 118~121ms |
+| 통화 4초의 출력 끊김 | 시작할 때만 1회 | 0회 |
+
+- 가상 스피커와 Realtek 출력에서 재생했다. 재생 스레드는 장치 주기(10ms)보다 늦지 않았다.
+- 스테레오 믹스 녹음은 18번 중 17번 정상이었다. 켠 직후의 첫 녹음은 시작이 늦어 시각이 36ms 튀었지만 빠진 소리는 없었다.
+- 통화를 여는 데 20~70ms가 걸렸고 출력 지연은 약 50ms였다.
+- 시작할 때의 끊김은 소리가 나기 전의 무음이어서 이제 세지 않는다.
+- 스트림을 750번 열고 닫는 동안 핸들이 77개 늘었고 마지막 150번에는 늘지 않았다. COM만 쓰는 프로그램도 스레드가 늘 때 비슷하게 늘었다.
 
 [win-aec]: https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iacousticechocancellationcontrol-setechocancellationrenderendpoint
 [win-fx]: https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nn-audioclient-iaudioeffectsmanager

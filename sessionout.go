@@ -68,6 +68,7 @@ func (o *sessionOut) read(dst []float32) {
 	}
 	got := o.ring.Read(dst)
 	clear(dst[got:])
+	first := !o.begun
 	for i := 0; i < got && o.gate < rampFrames; i += 2 {
 		o.gate++
 		g := float32(o.gate) / rampFrames
@@ -86,7 +87,9 @@ func (o *sessionOut) read(dst []float32) {
 		}
 		return
 	}
-	if !o.begun {
+	if !o.begun || first && o.last == [2]float32{} {
+		// Nothing was cut off. Some devices want more at the start than ever
+		// after, and a call begins with silence.
 		return
 	}
 	o.silence.Add(int64(len(dst)-got) / 2)

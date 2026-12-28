@@ -540,6 +540,26 @@ func TestBigBlocks(t *testing.T) {
 	})
 }
 
+// TestBigStart opens a session, silent at first, on a device that asks for more
+// at once than is ready. Nobody can hear that.
+func TestBigStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := ggautest.NewWorld()
+		w.SetBlocks(1440)
+		eng := w.AsyncEngine(ggau.Config{})
+		defer eng.Close()
+		call := session(t, eng, ggau.SessionConfig{})
+		synctest.Wait()
+		w.AdvanceFrames(1440)
+		w.SetBlocks(480)
+		time.Sleep(10 * ms) // the device plays what it got
+		w.Run(500 * ms)
+		if s := call.Stats(); s.Underruns != 0 || s.Silence != 0 {
+			t.Fatalf("%+v", s)
+		}
+	})
+}
+
 func TestNotANumber(t *testing.T) {
 	w := ggautest.NewWorld()
 	eng := w.Engine(ggau.Config{})
