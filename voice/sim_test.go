@@ -111,10 +111,10 @@ func (l link) packets() []wire {
 	for k := range int(l.seconds / period) {
 		sent := float64(k+1) * period
 		loud := l.steady || k%250 < 200 // 4 s of speech, 1 s of pause
-		p := wire{sent: sent}
-		p.Sequence = uint16(65000 + k)
-		p.Timestamp = uint32(k*frameSize) - 48000
-		p.Payload = fakePayload(int64(k)*frameSize, loud)
+		p := wire{sent: sent,
+			Sequence:  uint16(65000 + k),
+			Timestamp: uint32(k*frameSize) - 48000,
+			Payload:   fakePayload(int64(k)*frameSize, loud)}
 		d := networkDelay
 		if l.jitter != nil {
 			d += l.jitter(rng, sent)

@@ -71,7 +71,7 @@ func (b *backend) OpenOutput(ctx context.Context, cfg driver.OutputConfig) (driv
 		return nil, err
 	}
 	return b.openStream(ctx, newUnit(&renderer{
-		endpoint: endpoint{role: role{flowRender, roleConsole}, want: cfg.DeviceID},
+		role: role{flowRender, roleConsole}, want: cfg.DeviceID,
 		channels: cfg.Channels,
 		category: categoryOther,
 		length:   func(period ticks) ticks { return bufferLength(cfg.Buffer, period) },
@@ -93,7 +93,7 @@ func (b *backend) openInput(ctx context.Context, cfg driver.InputConfig, loopbac
 		flow = flowRender
 	}
 	return b.openStream(ctx, newUnit(nil, &capturer{
-		endpoint: endpoint{role: role{flow, roleConsole}, want: cfg.DeviceID},
+		role: role{flow, roleConsole}, want: cfg.DeviceID,
 		channels: cfg.Channels,
 		category: categoryOther,
 		raw:      !loopback,
@@ -107,13 +107,13 @@ func (b *backend) OpenDuplex(ctx context.Context, cfg driver.DuplexConfig) (driv
 		return nil, err
 	}
 	u := newUnit(&renderer{
-		endpoint: endpoint{role: role{flowRender, roleCommunications}, want: cfg.OutputID},
+		role: role{flowRender, roleCommunications}, want: cfg.OutputID,
 		channels: cfg.OutputChannels,
 		category: categoryCommunications,
 		length:   func(period ticks) ticks { return duplexPeriods * period },
 		render:   cfg.Render,
 	}, &capturer{
-		endpoint: endpoint{role: role{flowCapture, roleCommunications}, want: cfg.InputID},
+		role: role{flowCapture, roleCommunications}, want: cfg.InputID,
 		channels: 1,
 		category: categoryCommunications,
 		capture:  cfg.Capture,

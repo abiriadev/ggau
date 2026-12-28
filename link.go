@@ -338,9 +338,7 @@ func (l *link) begin() {
 		l.mu.Unlock()
 		l.nudge()
 	}
-	l.eng.opens.Add(1)
-	go func() {
-		defer l.eng.opens.Done()
+	l.eng.opens.Go(func() {
 		st, err := l.open(ctx, epoch, uses, lost)
 		select {
 		case l.result <- opened{id, st, err}:
@@ -349,7 +347,7 @@ func (l *link) begin() {
 				st.Close()
 			}
 		}
-	}()
+	})
 }
 
 // devices returns a copy of uses.

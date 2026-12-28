@@ -132,7 +132,7 @@ func (s *server) quit() {
 // unload removes the modules of a kind.
 func (s *server) unload(module string) {
 	s.t.Helper()
-	for _, l := range strings.Split(s.pactl("list", "short", "modules"), "\n") {
+	for l := range strings.SplitSeq(s.pactl("list", "short", "modules"), "\n") {
 		if f := strings.Fields(l); len(f) > 1 && f[1] == module {
 			s.pactl("unload-module", f[0])
 		}
@@ -194,13 +194,13 @@ func eventually(t *testing.T, what string, ok func() bool) {
 func (s *server) streams(kind, device string) []string {
 	streams := map[string]string{"sink": "sink-inputs", "source": "source-outputs"}[kind]
 	var id string
-	for _, l := range strings.Split(s.pactl("list", "short", kind+"s"), "\n") {
+	for l := range strings.SplitSeq(s.pactl("list", "short", kind+"s"), "\n") {
 		if f := strings.Fields(l); len(f) > 1 && f[1] == device {
 			id = f[0]
 		}
 	}
 	var list []string
-	for _, l := range strings.Split(s.pactl("list", "short", streams), "\n") {
+	for l := range strings.SplitSeq(s.pactl("list", "short", streams), "\n") {
 		if f := strings.Fields(l); len(f) > 1 && f[1] == id {
 			list = append(list, f[0])
 		}

@@ -74,7 +74,7 @@ func pulseServers(e environ) []address {
 // each optionally limited to one host by a {hostname} prefix.
 func parseServers(s, hostname string) []address {
 	var list []address
-	for _, f := range strings.Fields(s) {
+	for f := range strings.FieldsSeq(s) {
 		if rest, ok := strings.CutPrefix(f, "{"); ok {
 			host, addr, ok := strings.Cut(rest, "}")
 			if !ok || host != hostname {
@@ -247,11 +247,10 @@ func (c *pulseConn) fail(err error) {
 // server's answer, such as a timeout, ends the connection.
 func (c *pulseConn) request(req proto.RequestArgs, rpl proto.Reply) error {
 	err := c.Request(req, rpl)
-	var perr proto.Error
 	if err == nil {
 		return nil
 	}
-	if errors.As(err, &perr) {
+	if perr, ok := errors.AsType[proto.Error](err); ok {
 		return pulseError(perr)
 	}
 	c.fail(fmt.Errorf("%w: %w", errServerGone, err))
