@@ -1,6 +1,7 @@
 package wasapi
 
 import (
+	"math"
 	"math/bits"
 	"time"
 
@@ -38,10 +39,12 @@ func scale(v, num, den uint64) uint64 {
 	return q
 }
 
-func framesToTicks(n int64) ticks { return n * ticksPerSec / driver.SampleRate }
+func framesToTicks(n int64) ticks {
+	return n/driver.SampleRate*ticksPerSec + n%driver.SampleRate*ticksPerSec/driver.SampleRate
+}
 
 func durationFrames(d time.Duration) int64 {
-	return int64(d) * driver.SampleRate / int64(time.Second)
+	return int64(d/time.Second)*driver.SampleRate + int64(d%time.Second)*driver.SampleRate/int64(time.Second)
 }
 
 // bufferLength is the endpoint buffer to ask for: at least two periods, as a
@@ -56,7 +59,14 @@ func bufferLength(want time.Duration, period ticks) ticks {
 // queueTarget is how many frames to keep queued. The OS may grant a buffer
 // larger than asked, which would only add latency.
 func queueTarget(length ticks, granted uint32) uint32 {
-	return min(uint32(durationFrames(time.Duration(length)*tick)), granted)
+	if length <= 0 {
+		return 0
+	}
+	frames := length/ticksPerSec*driver.SampleRate + length%ticksPerSec*driver.SampleRate/ticksPerSec
+	if frames >= int64(granted) {
+		return granted
+	}
+	return uint32(frames)
 }
 
 // playout is what is known about an output right after a write.
@@ -72,11 +82,15 @@ type playout struct {
 // latency is the time until the last frame written is heard.
 func (p playout) latency() time.Duration {
 	queued := framesToTicks(int64(p.padding))
-	guess := queued + p.hardware
+	guess := max(queued+p.hardware, 0)
 	if p.freq == 0 || p.pos == 0 {
 		return time.Duration(guess) * tick // not playing yet
 	}
-	played := int64(scale(p.pos, uint64(ticksPerSec), p.freq))
+	u := scale(p.pos, uint64(ticksPerSec), p.freq)
+	if u > math.MaxInt64-uint64(ticksPerSec) {
+		return time.Duration(guess) * tick
+	}
+	played := int64(u)
 	if since := p.now - p.at; since > 0 && since < ticksPerSec {
 		played += since
 	}
@@ -149,15 +163,22 @@ func (g *gapCounter) add(p packet) int64 {
 		g.counted = true
 	}
 	if g.counted && p.pos > last.next {
-		if n := int64(p.pos - last.next); flagged || n > jitter {
-			return n
+		diff := p.pos - last.next
+		if diff <= math.MaxInt64 {
+			if n := int64(diff); flagged || n > jitter {
+				return n
+			}
+			return 0
 		}
+	}
+	if !flagged || at == 0 || last.at == 0 || at <= last.at {
 		return 0
 	}
-	if !flagged || at == 0 || last.at == 0 {
+	f := float64(at-last.at)/ticksPerFrame + 0.5
+	if f >= math.MaxInt64 {
 		return 0
 	}
-	n := int64(float64(at-last.at)/ticksPerFrame+0.5) - int64(last.frames)
+	n := int64(f) - int64(last.frames)
 	if n <= jitter {
 		return 0
 	}

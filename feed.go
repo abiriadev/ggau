@@ -92,7 +92,7 @@ func (f *feeder) turn(ctx context.Context, c *control) {
 
 func (p *Player) ringCap() int {
 	if p.live {
-		return 2 * (max(p.ahead, 2*readFrames) + 2*readFrames)
+		return 2 * (readAhead + 2*readFrames)
 	}
 	return 2 * (readAhead + 8*readFrames)
 }

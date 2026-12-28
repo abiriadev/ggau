@@ -86,10 +86,15 @@ func (d *drift) fit() {
 		ty += t * y
 		yy += y * y
 	}
+	if !(tt > 0) || math.IsInf(tt, 0) {
+		return
+	}
 	slope := ty / tt
 	// Lean toward zero while the slope is uncertain. Neighboring points share
 	// most of their error, so six of them count as one.
 	noise := max(yy-slope*ty, 0)/float64(n) + ms*ms
 	slope *= expected * expected / (expected*expected + 6*noise/tt)
-	d.est = min(max(slope, -maxDrift), maxDrift)
+	if !math.IsNaN(slope) {
+		d.est = min(max(slope, -maxDrift), maxDrift)
+	}
 }

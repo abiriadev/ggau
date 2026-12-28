@@ -138,7 +138,8 @@ func newPlayer(m *mixer, src Source, opts []PlayerOption) *Player {
 		}
 		p.sized, _ = src.(Sized)
 		if l, ok := src.(Live); ok {
-			p.live, p.ahead = true, max(chunk, int(toFrames(l.MaxReadAhead())))
+			ahead := min(max(toFrames(max(l.MaxReadAhead(), 0)), int64(chunk)), int64(readAhead))
+			p.live, p.ahead = true, int(ahead)
 		}
 		p.measure()
 	}
@@ -413,12 +414,15 @@ func (p *Player) shut(why error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.state != Closed {
-		if p.state != Ended {
+		wasEnded := p.state == Ended
+		if !wasEnded {
 			p.err = why
-			close(p.done)
 			p.edit(func(c *control) { c.playing = false })
 		}
 		p.setState(Closed)
+		if !wasEnded {
+			close(p.done)
+		}
 		p.shutup()
 		p.nudge()
 	}
@@ -430,9 +434,9 @@ func (p *Player) end(err error) {
 		return
 	}
 	p.err = err
-	close(p.done)
 	p.edit(func(c *control) { c.playing = false })
 	p.setState(Ended)
+	close(p.done)
 }
 
 // finish ends generation gen, unless a seek came in between.

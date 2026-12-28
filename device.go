@@ -62,6 +62,9 @@ func (l DeviceList) Default() (Device, bool) {
 // systems that do not tell when devices change, calling it is also how
 // DevicesChanged comes about.
 func (e *Engine) Devices(ctx context.Context, kind DeviceKind) (DeviceList, error) {
+	if kind != Output && kind != Input {
+		return DeviceList{}, fmt.Errorf("list audio devices: unknown kind %d: %w", kind, ErrUnsupported)
+	}
 	if !e.enter() {
 		return DeviceList{}, ErrClosed
 	}

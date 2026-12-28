@@ -21,6 +21,8 @@ func (e *extent) reset() {
 	for i := range e.lo {
 		e.lo[i], e.hi[i] = math.Inf(1), math.Inf(-1)
 	}
+	e.i = 0
+	e.bucket = math.Inf(-1)
 }
 
 func (e *extent) add(t, v float64) {
@@ -77,7 +79,10 @@ func newHistogram(first float64) histogram {
 
 // add records a packet that is the given number of 20 ms frames long.
 func (h *histogram) add(late, frames float64) {
-	i := min(max(int(late/binSize), 0), len(h.bins)-1)
+	if math.IsNaN(late) || math.IsNaN(frames) || frames <= 0 {
+		return
+	}
+	i := int(min(max(late/binSize, 0), float64(len(h.bins)-1)))
 	h.bins[i] += h.weight * frames
 	h.total += h.weight * frames
 	if i > h.top {

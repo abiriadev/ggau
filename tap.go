@@ -72,7 +72,7 @@ func newTap(s Sink, f Format, g *gate) *tap {
 // push is called from the driver's callback.
 func (t *tap) push(c driver.Captured, epoch int) {
 	frames := len(c.Samples) / t.out.Channels
-	gap := c.Gap + t.lost.Load() // only push changes it
+	gap := max(c.Gap, 0) + t.lost.Load() // only push changes it
 	full := len(c.Samples) > t.ring.Cap()-t.ring.Len() || t.pkts.Len() >= t.pkts.Cap()
 	if frames == 0 || full {
 		t.lost.Store(gap + int64(frames))

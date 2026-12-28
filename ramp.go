@@ -1,6 +1,7 @@
 package ggau
 
 import (
+	"math"
 	"time"
 )
 
@@ -46,7 +47,8 @@ func (f *fade) then(volume float64, d time.Duration) *fade {
 	if f.muted {
 		to = 0
 	}
-	n := &fade{seq: f.seq + 1, vol: v, muted: f.muted, from: f.to, to: to, frames: int(toFrames(d))}
+	frames := min(max(toFrames(d), 0), int64(math.MaxInt))
+	n := &fade{seq: f.seq + 1, vol: v, muted: f.muted, from: f.to, to: to, frames: int(frames)}
 	if n.frames < rampFrames {
 		n.frames, n.jump = rampFrames, true
 	}

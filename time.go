@@ -2,6 +2,7 @@ package ggau
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/ggstaxx/ggau/internal/driver"
@@ -16,11 +17,11 @@ func toTime(frames int64) time.Duration {
 }
 
 func framesAt(d time.Duration, rate int) int64 {
-	if d < 0 {
-		return -framesAt(-d, rate)
-	}
 	r := int64(rate)
 	half := int64(time.Second / 2) // so that timeAt's result gives the same frame
+	if d < 0 {
+		half = -half
+	}
 	return int64(d/time.Second)*r + (int64(d%time.Second)*r+half)/int64(time.Second)
 }
 
@@ -30,9 +31,29 @@ func timeAt(frames int64, rate int) time.Duration {
 }
 
 // rescale converts a frame count between rates, rounding to the nearest.
+// Results that would overflow int64 saturate.
 func rescale(frames int64, from, to int) int64 {
 	f, t := int64(from), int64(to)
-	return frames/f*t + (frames%f*t+f/2)/f
+	q, r := frames/f, frames%f
+	if q > math.MaxInt64/t {
+		return math.MaxInt64
+	}
+	if q < math.MinInt64/t {
+		return math.MinInt64
+	}
+	half := f / 2
+	if frames < 0 {
+		half = -half
+	}
+	rem := (r*t + half) / f
+	prod := q * t
+	if prod > 0 && rem > math.MaxInt64-prod {
+		return math.MaxInt64
+	}
+	if prod < 0 && rem < math.MinInt64-prod {
+		return math.MinInt64
+	}
+	return prod + rem
 }
 
 // Valid reports whether ggau supports f.

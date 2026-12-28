@@ -289,7 +289,21 @@ func (r *Receiver) anchor(ts int64, at float64) {
 	r.media.add(at, at-float64(ts))
 	r.drift.jump()
 	r.cursor = ts
-	r.cursor += int64(r.delay() - r.target())
+	r.cursor += clampInt64(r.delay() - r.target())
+}
+
+func clampInt64(v float64) int64 {
+	const limit = 1 << 62
+	if math.IsNaN(v) {
+		return 0
+	}
+	if v >= limit {
+		return limit
+	}
+	if v <= -limit {
+		return -limit
+	}
+	return int64(v)
 }
 
 func (r *Receiver) accept(seq, ts int64, at, now float64, dur int, payload []byte) {
@@ -477,14 +491,14 @@ func (r *Receiver) step() []float32 {
 	extra := r.delay() - r.target()
 	if wait := s.ts - r.cursor; wait > 0 {
 		if r.quiet {
-			return r.idle(int(min(wait, 5*ms)), int64(extra))
+			return r.idle(int(min(wait, 5*ms)), clampInt64(extra))
 		}
 		n := min(wait, frameSize)
 		r.cursor += n
 		return r.conceal(int(n))
 	}
 	if extra > tooLong {
-		if t := r.skipTo(r.cursor + int64(extra)); t != s {
+		if t := r.skipTo(r.cursor + clampInt64(extra)); t != s {
 			s = t
 			extra = r.delay() - r.target()
 		}
@@ -644,7 +658,7 @@ func (r *Receiver) adjust(x []float32, extra float64) []float32 {
 	}
 	switch {
 	case paused && (extra < -tooShort || extra > 5*ms):
-		lag := min(int(math.Abs(extra)), limit)
+		lag := int(min(math.Abs(extra), float64(limit)))
 		r.since = 0
 		if extra > 0 {
 			return shorten(x, lag)

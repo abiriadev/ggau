@@ -49,6 +49,7 @@ func (t *handleTable[T]) add(v *T) uintptr {
 	}
 	var idx int
 	var slot *handleSlot[T]
+	var fresh bool
 	if n := len(t.free); n > 0 {
 		idx = t.free[n-1]
 		t.free = t.free[:n-1]
@@ -59,10 +60,7 @@ func (t *handleTable[T]) add(v *T) uintptr {
 			panic("coreaudio: too many open handles")
 		}
 		slot = &handleSlot[T]{}
-		next := make([]*handleSlot[T], idx+1)
-		copy(next, list)
-		next[idx] = slot
-		t.slots.Store(&next)
+		fresh = true
 	}
 	// Generation is always odd when live and bumped to even on remove, so a
 	// reader checking gen before and after val.Load never sees a reused slot.
@@ -72,6 +70,12 @@ func (t *handleTable[T]) add(v *T) uintptr {
 	}
 	slot.val.Store(v)
 	slot.gen.Store(g)
+	if fresh {
+		next := make([]*handleSlot[T], idx+1)
+		copy(next, list)
+		next[idx] = slot
+		t.slots.Store(&next)
+	}
 	t.count.Add(1)
 	return uintptr(g<<handleIndexBits | uint64(idx+1))
 }
@@ -82,6 +86,9 @@ func (t *handleTable[T]) remove(h uintptr) {
 	}
 	idx := int(h&handleIndexMask) - 1
 	g := uint64(h >> handleIndexBits)
+	if g&1 == 0 {
+		return
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	sp := t.slots.Load()
@@ -104,6 +111,9 @@ func (t *handleTable[T]) get(h uintptr) *T {
 	}
 	idx := int(h&handleIndexMask) - 1
 	g := uint64(h >> handleIndexBits)
+	if g&1 == 0 {
+		return nil
+	}
 	sp := t.slots.Load()
 	if sp == nil || idx < 0 || idx >= len(*sp) {
 		return nil
@@ -383,7 +393,7 @@ func (l *timeline) gap(t *timeStamp, n int, perTick float64) int64 {
 	if t.has(stampHostValid) {
 		l.host = t.host
 	}
-	if first || lost < 2 { // one frame is rounding by a rate converter
+	if first || !(lost >= 2) || lost >= math.MaxInt64 { // one frame is rounding by a rate converter
 		return 0
 	}
 	return int64(math.Round(lost))

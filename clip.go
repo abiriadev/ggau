@@ -39,7 +39,8 @@ func Decode(ctx context.Context, src Source) (*Clip, error) {
 	if s, ok := src.(Sized); ok {
 		if n, known := s.Frames(); known && n > 0 {
 			// Only a hint: a broken file may claim any length.
-			n = min(rescale(n, f.SampleRate, rate)+1, 10*60*rate)
+			const maxHint = 10 * 60 * rate
+			n = min(rescale(n, f.SampleRate, rate), maxHint-1) + 1
 			c.samples = make([]float32, 0, int(n)*f.Channels)
 		}
 	}
@@ -122,7 +123,8 @@ func (s *clipSource) Format() Format { return s.clip.Format() }
 func (s *clipSource) Frames() (int64, bool) { return int64(s.clip.frames()), true }
 
 func (s *clipSource) ReadFrames(_ context.Context, dst []float32) (int, error) {
-	n := copy(dst, s.clip.samples[s.pos:])
+	want := len(dst) / s.clip.channels * s.clip.channels
+	n := copy(dst[:want], s.clip.samples[s.pos:])
 	s.pos += n
 	if s.pos == len(s.clip.samples) {
 		return n / s.clip.channels, io.EOF
