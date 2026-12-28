@@ -1,6 +1,7 @@
 // Package aac decodes AAC audio files: MP4 files (.m4a) and ADTS streams
 // (.aac). A Reader implements ggau.Source, ggau.Seeker and ggau.Sized. It
-// reads AAC-LC, HE-AAC and HE-AAC v2, of one or two channels.
+// reads AAC-LC, HE-AAC and HE-AAC v2, and mixes files of 3 to 8 channels to
+// two.
 package aac
 
 import (
@@ -28,7 +29,7 @@ const (
 	// channels, and some room for other data.
 	maxUnit = 64 << 10
 	// maxChannels is how many a file may have.
-	maxChannels = 2
+	maxChannels = 8
 	// probed is how many units are decoded to learn the format. HE-AAC may
 	// tell that it is that only in the units, and not in each of them.
 	probed = 24
@@ -63,7 +64,8 @@ type Reader struct {
 	config   aac.Config
 	dec      *aac.Decoder
 	format   ggau.Format
-	size     int64 // frames in a unit
+	mix      [][2]float32 // of each channel, nil if they stay
+	size     int64        // frames in a unit
 
 	// The audio is from first to end, counted from the first unit. end is -1
 	// if it is not known yet.
@@ -72,7 +74,7 @@ type Reader struct {
 	at   int64     // where the next unit starts
 	from int64     // the next frame to return
 	pcm  []float32 // a decoded unit
-	out  []float32 // or silence in its place
+	out  []float32 // and mixed
 	rest []float32 // what of it is not returned yet
 
 	pos   int64
@@ -185,7 +187,8 @@ func (d *Reader) probe(ctx context.Context) error {
 	if s, ok := d.units.(*adts); ok {
 		d.size *= int64(s.blocks)
 	}
-	d.format = ggau.Format{SampleRate: rate, Channels: c.Channels}
+	d.format = ggau.Format{SampleRate: rate, Channels: min(c.Channels, 2)}
+	d.mix = downmix(c.Channels, c.ChannelConfig)
 	d.out = make([]float32, d.size*int64(d.format.Channels))
 	return d.units.seek(ctx, 0)
 }
@@ -262,8 +265,16 @@ func (d *Reader) read(ctx context.Context) error {
 		} else if d.dec, err = aac.NewDecoder(d.config); err != nil {
 			return err
 		}
-	} else {
+	} else if d.mix == nil {
 		copy(d.out, d.pcm)
+	} else {
+		clear(d.out)
+		for i, v := range d.pcm {
+			g := d.mix[i%channels]
+			at := i / channels * 2
+			d.out[at] += v * g[0]
+			d.out[at+1] += v * g[1]
+		}
 	}
 	for i, v := range d.out {
 		if v-v != 0 {
