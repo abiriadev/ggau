@@ -8,7 +8,9 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -330,6 +332,73 @@ func TestDamagedFormat(t *testing.T) {
 				t.Errorf("%s: %d frames", name, n)
 			}
 		}
+	}
+}
+
+// memory is how much is allocated by a call.
+func memory(f func()) uint64 {
+	var a, b runtime.MemStats
+	runtime.ReadMemStats(&a)
+	f()
+	runtime.ReadMemStats(&b)
+	return b.TotalAlloc - a.TotalAlloc
+}
+
+// negative tells a size below 0.
+type negative struct{ *bytes.Reader }
+
+func (n negative) Seek(offset int64, whence int) (int64, error) {
+	if whence == io.SeekEnd {
+		return -1, nil
+	}
+	return n.Reader.Seek(offset, whence)
+}
+
+// The tables of a small file cannot make it take much memory or time, however
+// large the numbers in them are.
+func TestBounds(t *testing.T) {
+	const large = 16 << 20
+	unit := quiet(false)
+	mono := film{config: []byte{0x12, 0x08}, rate: 44100, unit: 1024, units: [][]byte{unit}}
+	same := slices.Concat(u32(0), u32(1), u32(1<<24))
+	padded := func(f film) []byte { return append(f.bytes(), make([]byte, large)...) }
+	for name, tc := range map[string]struct {
+		change func(*film)
+		most   uint64 // memory besides that for the file's index
+		ok     bool
+	}{
+		"units in no chunk":  {func(f *film) { f.stsz, f.stco = same, make([]byte, 8) }, 0, false},
+		"chunks of no units": {func(f *film) { f.stsz, f.stsc = same, slices.Concat(u32(0), u32(1), u32(1), u32(0), u32(1)) }, 0, false},
+		"chunks for no units": {func(f *film) {
+			f.stsz = make([]byte, 12)
+			f.stco = slices.Concat(u32(0), u32(large/4), make([]byte, large))
+		}, large, false},
+		"empty units": {func(f *film) {
+			f.stsz = slices.Concat(u32(0), u32(0), u32(1<<20), u32(uint32(len(unit))), make([]byte, 4<<20))
+			f.stsc = slices.Concat(u32(0), u32(1), u32(1), u32(1<<20), u32(1))
+		}, 20 << 20, false},
+		"a few empty units": {func(f *film) { f.units = [][]byte{unit, nil, nil, unit} }, 0, true},
+		"a long iTunes tag": {func(f *film) { f.tag = strings.Repeat("0 ", large/2) }, large, true},
+	} {
+		f := mono
+		tc.change(&f)
+		data := padded(f)
+		var r *aac.Reader
+		var err error
+		if n := memory(func() { r, err = aac.NewReader(bytes.NewReader(data)) }); n > tc.most+1<<20 {
+			t.Errorf("%s: %d bytes of memory", name, n)
+		}
+		if tc.ok && err != nil || !tc.ok && !errors.Is(err, aac.ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if err == nil {
+			if n, _ := r.Frames(); int(n) != 1024*len(f.units) || len(readAll(t, r, 4096)) != int(n) {
+				t.Errorf("%s: %d frames", name, n)
+			}
+		}
+	}
+	if _, err := aac.NewReader(negative{bytes.NewReader(mono.bytes())}); !errors.Is(err, aac.ErrInvalid) {
+		t.Errorf("a negative size: %v", err)
 	}
 }
 

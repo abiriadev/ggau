@@ -29,6 +29,9 @@ func (in *input) size() (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	if end < in.at {
+		return 0, invalid("a size of %d bytes", end)
+	}
 	return end, in.jump(in.at)
 }
 

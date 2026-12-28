@@ -21,6 +21,11 @@ const (
 	maxUnits = 1 << 24
 	// maxBoxes is how many boxes are looked at before the index is found.
 	maxBoxes = 1 << 16
+	// maxMissing is how many units may be empty or not in the file. Each is
+	// played as silence, though it takes no room.
+	maxMissing = 1000
+	// maxGapless is the size of the largest iTunSMPB tag. They have 132 bytes.
+	maxGapless = 512
 )
 
 // mp4 reads the access units of the first AAC track in an MP4 file
@@ -268,6 +273,39 @@ func decoderInfo(b []byte) []byte {
 	return nil
 }
 
+// chunk is a number of units that follow each other in the file.
+type chunk struct {
+	at    int64
+	units uint32
+}
+
+// chunks goes through the chunks of a track.
+func chunks(stbl []byte) iter.Seq[chunk] {
+	runs := table(find(stbl, "stsc"), 12)
+	list, size := table(find(stbl, "stco"), 4), 4
+	if list == nil {
+		list, size = table(find(stbl, "co64"), 8), 8
+	}
+	return func(yield func(chunk) bool) {
+		var c chunk
+		runs := runs
+		for i := 0; i < len(list); i += size {
+			for len(runs) > 0 && binary.BigEndian.Uint32(runs) <= uint32(i/size+1) {
+				c.units = binary.BigEndian.Uint32(runs[4:])
+				runs = runs[12:]
+			}
+			if size == 4 {
+				c.at = int64(binary.BigEndian.Uint32(list[i:]))
+			} else {
+				c.at = int64(min(binary.BigEndian.Uint64(list[i:]), math.MaxInt64/2))
+			}
+			if !yield(c) {
+				return
+			}
+		}
+	}
+}
+
 // readTables finds where each unit is.
 func (f *mp4) readTables(stbl []byte, end int64) error {
 	stsz := find(stbl, "stsz")
@@ -284,31 +322,19 @@ func (f *mp4) readTables(stbl []byte, end int64) error {
 	} else {
 		count = min(count, end/int64(same))
 	}
-	if count > maxUnits {
+	// Take no memory for units that are in no chunk.
+	var inChunks int64
+	for c := range chunks(stbl) {
+		if inChunks += int64(c.units); inChunks >= count {
+			break
+		}
+	}
+	if count = min(count, inChunks); count > maxUnits {
 		return unsupported("%d access units", count)
 	}
-	var chunks []int64
-	if b := table(find(stbl, "stco"), 4); b != nil {
-		for ; len(b) > 0; b = b[4:] {
-			chunks = append(chunks, int64(binary.BigEndian.Uint32(b)))
-		}
-	} else {
-		for b := table(find(stbl, "co64"), 8); len(b) > 0; b = b[8:] {
-			chunks = append(chunks, int64(min(binary.BigEndian.Uint64(b), math.MaxInt64/2)))
-		}
-	}
-	runs := table(find(stbl, "stsc"), 12)
-	if len(runs) == 0 && count > 0 {
-		return invalid("no chunks")
-	}
 	f.offsets, f.sizes = make([]int64, 0, count), make([]uint32, 0, count)
-	perChunk := uint32(0)
-	for i, at := range chunks {
-		for len(runs) > 0 && binary.BigEndian.Uint32(runs) <= uint32(i+1) {
-			perChunk = binary.BigEndian.Uint32(runs[4:])
-			runs = runs[12:]
-		}
-		for range perChunk {
+	for c := range chunks(stbl) {
+		for range c.units {
 			n := int64(len(f.sizes))
 			if n == count {
 				break
@@ -317,8 +343,11 @@ func (f *mp4) readTables(stbl []byte, end int64) error {
 			if same == 0 {
 				size = binary.BigEndian.Uint32(each[4*n:])
 			}
-			f.offsets, f.sizes = append(f.offsets, at), append(f.sizes, size)
-			at += int64(size)
+			f.offsets, f.sizes = append(f.offsets, c.at), append(f.sizes, size)
+			c.at += int64(size)
+		}
+		if int64(len(f.sizes)) == count {
+			break
 		}
 	}
 	// The end of the file may be missing.
@@ -327,6 +356,14 @@ func (f *mp4) readTables(stbl []byte, end int64) error {
 		n--
 	}
 	f.offsets, f.sizes = f.offsets[:n], f.sizes[:n]
+	missing := 0
+	for i, size := range f.sizes {
+		if size == 0 || size > maxUnit || f.offsets[i]+int64(size) > end {
+			if missing++; missing > maxMissing {
+				return invalid("too many units are missing")
+			}
+		}
+	}
 
 	left := uint32(n)
 	for b := table(find(stbl, "stts"), 8); len(b) > 0 && left > 0; b = b[8:] {
@@ -364,7 +401,7 @@ func (f *mp4) readTimes(movie, trak []byte) {
 		return
 	}
 	for x := range boxes(find(meta[4:], "ilst")) {
-		if name, data := find(x.body, "name"), find(x.body, "data"); x.kind == "----" && len(name) > 4 && string(name[4:]) == "iTunSMPB" && len(data) > 8 {
+		if name, data := find(x.body, "name"), find(x.body, "data"); x.kind == "----" && len(name) > 4 && string(name[4:]) == "iTunSMPB" && len(data) > 8 && len(data) <= maxGapless {
 			f.gapless = parseGapless(string(data[8:]))
 		}
 	}
