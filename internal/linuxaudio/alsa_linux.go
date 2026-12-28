@@ -329,12 +329,23 @@ func (p *alsaPCM) work() {
 	idle := make(chan time.Time)
 	ready := make(chan time.Time)
 	close(ready)
+	var paceTimer *time.Timer
+	defer func() {
+		if paceTimer != nil {
+			paceTimer.Stop()
+		}
+	}()
 	for {
 		next := (<-chan time.Time)(idle)
 		if running {
 			next = ready
 			if d := p.pace.wait(p.period, time.Now()); d > 0 {
-				next = time.After(d)
+				if paceTimer == nil {
+					paceTimer = time.NewTimer(d)
+				} else {
+					paceTimer.Reset(d)
+				}
+				next = paceTimer.C
 			}
 		}
 		select {
@@ -342,6 +353,9 @@ func (p *alsaPCM) work() {
 			p.lib.drop(p.h)
 			return
 		case c := <-p.cmd:
+			if paceTimer != nil {
+				paceTimer.Stop()
+			}
 			var err error
 			if c.run != running {
 				err = p.switchTo(c.run)

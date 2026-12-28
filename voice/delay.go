@@ -61,6 +61,9 @@ const (
 type histogram struct {
 	bins          [256]float64
 	total, weight float64
+	top           int
+	cached        float64
+	dirty         bool
 }
 
 // newHistogram expects the given lateness until about 2 s of packets have
@@ -77,10 +80,14 @@ func (h *histogram) add(late, frames float64) {
 	i := min(max(int(late/binSize), 0), len(h.bins)-1)
 	h.bins[i] += h.weight * frames
 	h.total += h.weight * frames
+	if i > h.top {
+		h.top = i
+	}
+	h.dirty = true
 	// Growing the weight of new values is the same as fading all old ones.
 	if h.weight *= 1 + (1/forget-1)*frames; h.weight > 1e9 {
-		for i := range h.bins {
-			h.bins[i] /= h.weight
+		for j := 0; j <= h.top; j++ {
+			h.bins[j] /= h.weight
 		}
 		h.total /= h.weight
 		h.weight = 1
@@ -89,12 +96,18 @@ func (h *histogram) add(late, frames float64) {
 
 // need is the delay that covers the wanted share of packets.
 func (h *histogram) need() float64 {
+	if !h.dirty {
+		return h.cached
+	}
 	rest := (1 - covered) * h.total
-	for i := len(h.bins) - 1; i > 0; i-- {
+	res := float64(binSize)
+	for i := h.top; i > 0; i-- {
 		if h.bins[i] > rest {
-			return (float64(i+1) - rest/h.bins[i]) * binSize
+			res = (float64(i+1) - rest/h.bins[i]) * binSize
+			break
 		}
 		rest -= h.bins[i]
 	}
-	return binSize
+	h.cached, h.dirty = res, false
+	return res
 }

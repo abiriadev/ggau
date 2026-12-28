@@ -18,9 +18,11 @@ type tap struct {
 	gate  *gate       // set in synchronous mode: push waits for the sink
 	fail  func(error) // a write failed
 	ended func()      // the sink was closed, after a good start
-	ring  *mix.Ring[float32]
-	pkts  *mix.Ring[packet]
-	lost  atomic.Int64 // frames not yet reported with a packet
+	ring   *mix.Ring[float32]
+	pkts   *mix.Ring[packet]
+	lost   atomic.Int64 // frames not yet reported with a packet
+	origin time.Time    // set once by push before the first packet is published
+	rooted bool         // callback only: origin has been set
 
 	wake  chan struct{}
 	drain chan struct{} // closed to finish after what is in the ring
@@ -45,12 +47,13 @@ type tap struct {
 	stats RecordStats
 }
 
-// packet describes one run of samples in the ring.
+// packet describes one run of samples in the ring. It holds no pointers so the
+// GC does not scan the packet ring.
 type packet struct {
 	frames int
 	gap    int64
-	time   time.Time // when it was captured, or a guess
-	timed  bool      // time is not a guess
+	offset time.Duration // from tap.origin
+	timed  bool          // offset is not a guess
 	epoch  int
 }
 
@@ -76,10 +79,15 @@ func (t *tap) push(c driver.Captured, epoch int) {
 		return
 	}
 	t.lost.Store(0)
-	p := packet{frames: frames, gap: gap, time: c.Time, timed: !c.Time.IsZero(), epoch: epoch}
-	if !p.timed {
-		p.time = time.Now().Add(-toTime(int64(frames)))
+	at := c.Time
+	timed := !at.IsZero()
+	if !timed {
+		at = time.Now().Add(-toTime(int64(frames)))
 	}
+	if !t.rooted {
+		t.origin, t.rooted = at, true
+	}
+	p := packet{frames: frames, gap: gap, offset: at.Sub(t.origin), timed: timed, epoch: epoch}
 	t.ring.Write(c.Samples)
 	t.pkts.Push(p)
 	if t.gate != nil {
@@ -155,16 +163,17 @@ func (t *tap) deliver() bool {
 	t.buf = slices.Grow(t.buf[:0], n)[:n]
 	t.ring.Read(t.buf)
 
+	pTime := t.origin.Add(p.offset)
 	gap := p.gap
 	if t.some && p.epoch != t.epoch {
-		gap = max(gap, toFrames(p.time.Sub(t.next)))
+		gap = max(gap, toFrames(pTime.Sub(t.next)))
 	}
 	if gap > 0 || p.epoch != t.epoch {
 		t.conv.drain(t.write) // still part of the audio before
 		t.conv.reset()
 	}
 	t.cur, t.epoch, t.some = p, p.epoch, true
-	t.next = p.time.Add(toTime(int64(p.frames)))
+	t.next = pTime.Add(toTime(int64(p.frames)))
 	if gap > 0 {
 		t.skip(gap)
 	}
@@ -196,7 +205,7 @@ func (t *tap) write(s []float32) {
 	at := t.stats.Frames // only this goroutine changes it
 	b := Block{Samples: s, Frame: at, Gap: t.gap, Epoch: t.epoch}
 	if t.cur.timed {
-		b.Time = t.cur.time.Add(timeAt(at, t.out.SampleRate) - toTime(t.curAt))
+		b.Time = t.origin.Add(t.cur.offset + timeAt(at, t.out.SampleRate) - toTime(t.curAt))
 	}
 	if err := t.sink.WriteBlock(b); err != nil {
 		t.setErr(err)

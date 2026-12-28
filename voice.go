@@ -174,19 +174,42 @@ func (p *Player) play(m *mixer, out []float32, on bool) (n int, more bool) {
 	buf := m.voice[:2*n]
 	got := v.seg.read(buf, v.pos)
 	buf = buf[:2*got]
-	for i := 0; i < len(buf); i += 2 {
-		v.gate += step
-		g := v.gain.next()
-		if v.gate < rampFrames {
-			g *= float32(v.gate) / rampFrames
+	if step == 0 && v.gate == rampFrames && v.gain.left == 0 {
+		switch g := float32(v.gain.cur); g {
+		case 1:
+			for i, s := range buf {
+				out[i] += s
+			}
+			if got > 0 {
+				v.last = [2]float32{buf[2*got-2], buf[2*got-1]}
+			}
+		case 0:
+			if got > 0 {
+				v.last = [2]float32{}
+			}
+		default:
+			for i, s := range buf {
+				out[i] += s * g
+			}
+			if got > 0 {
+				v.last = [2]float32{buf[2*got-2] * g, buf[2*got-1] * g}
+			}
 		}
-		buf[i] *= g
-		buf[i+1] *= g
-		out[i] += buf[i]
-		out[i+1] += buf[i+1]
-	}
-	if got > 0 {
-		v.last = [2]float32{buf[2*got-2], buf[2*got-1]}
+	} else {
+		for i := 0; i < len(buf); i += 2 {
+			v.gate += step
+			g := v.gain.next()
+			if v.gate < rampFrames {
+				g *= float32(v.gate) / rampFrames
+			}
+			buf[i] *= g
+			buf[i+1] *= g
+			out[i] += buf[i]
+			out[i+1] += buf[i+1]
+		}
+		if got > 0 {
+			v.last = [2]float32{buf[2*got-2], buf[2*got-1]}
+		}
 	}
 	v.pos += int64(got)
 	return got, got == n

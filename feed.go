@@ -26,9 +26,10 @@ type feeder struct {
 	in    []float32
 	two   []float32 // stereo copy of mono audio
 	idle  time.Time // since when nobody listens to a live source
-	dull  int       // empty reads in a row
-	wrote int64     // frames written to seg
-	atEOF bool      // seg reached EOF and is waiting to chain the next loop
+	timer *time.Timer
+	dull  int   // empty reads in a row
+	wrote int64 // frames written to seg
+	atEOF bool  // seg reached EOF and is waiting to chain the next loop
 }
 
 func (p *Player) feed() {
@@ -37,6 +38,11 @@ func (p *Player) feed() {
 		conv: newConverter(p.form.Channels, p.form.SampleRate, rate),
 		in:   make([]float32, readFrames*p.form.Channels),
 	}
+	defer func() {
+		if f.timer != nil {
+			f.timer.Stop()
+		}
+	}()
 	for {
 		p.mu.Lock()
 		c, ctx, over := p.ctl.Load(), p.ctx, p.retire()
@@ -228,12 +234,16 @@ func (f *feeder) skip(ctx context.Context) {
 	if f.idle.IsZero() {
 		f.idle = time.Now()
 	}
-	t := time.NewTimer(20 * time.Millisecond)
-	defer t.Stop()
+	if f.timer == nil {
+		f.timer = time.NewTimer(20 * time.Millisecond)
+	} else {
+		f.timer.Reset(20 * time.Millisecond)
+	}
 	select {
 	case <-f.p.wake:
+		f.timer.Stop()
 		return
-	case <-t.C:
+	case <-f.timer.C:
 	}
 	r := f.p.form.SampleRate
 	for f.seg.end.Load() == nil && ctx.Err() == nil {

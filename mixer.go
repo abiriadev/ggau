@@ -372,12 +372,29 @@ func (m *mixer) mixChunk(dst []float32) {
 func (s *strip) output(dst, src []float32, busy bool) {
 	s.gain.follow(s.bus.fade.Load(), !s.busy.Load())
 	s.busy.Store(busy)
-	for i := 0; i < len(src); i += 2 {
-		g := s.gain.next()
-		src[i] *= g
-		src[i+1] *= g
-		dst[i] += src[i]
-		dst[i+1] += src[i+1]
+	if s.gain.left == 0 {
+		switch g := float32(s.gain.cur); g {
+		case 1:
+			for i, v := range src {
+				dst[i] += v
+			}
+		case 0:
+			clear(src)
+		default:
+			for i, v := range src {
+				v *= g
+				src[i] = v
+				dst[i] += v
+			}
+		}
+	} else {
+		for i := 0; i < len(src); i += 2 {
+			g := s.gain.next()
+			src[i] *= g
+			src[i+1] *= g
+			dst[i] += src[i]
+			dst[i+1] += src[i+1]
+		}
 	}
 	s.level.add(src, 2)
 }
