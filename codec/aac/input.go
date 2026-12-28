@@ -23,6 +23,15 @@ func newInput(r io.Reader) *input {
 	return in
 }
 
+// size is the offset of the file's end.
+func (in *input) size() (int64, error) {
+	end, err := in.s.Seek(0, io.SeekEnd)
+	if err != nil {
+		return 0, err
+	}
+	return end, in.jump(in.at)
+}
+
 // jump goes to an offset whatever is buffered.
 func (in *input) jump(to int64) error {
 	if _, err := in.s.Seek(to, io.SeekStart); err != nil {
@@ -45,4 +54,11 @@ func (in *input) seek(to int64) error {
 func (in *input) skip(n int) {
 	n, _ = in.br.Discard(n)
 	in.at += int64(n)
+}
+
+// read fills b.
+func (in *input) read(b []byte) error {
+	n, err := io.ReadFull(in.br, b)
+	in.at += int64(n)
+	return err
 }
