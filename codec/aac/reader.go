@@ -142,8 +142,8 @@ func (d *Reader) probe(ctx context.Context) error {
 	var last error
 	for range probed {
 		unit, err := d.units.next(ctx)
-		if err == io.EOF {
-			break
+		if err == io.EOF || err == errJunk {
+			break // what came before may do
 		}
 		if err != nil {
 			return err

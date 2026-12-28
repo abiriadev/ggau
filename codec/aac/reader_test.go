@@ -515,6 +515,29 @@ func TestCancelInJunk(t *testing.T) {
 	}
 }
 
+// A stream may have no more frames, and no end.
+func TestJunkWhileOpening(t *testing.T) {
+	first := slices.Concat(frames(load(t, "stereo.aac"))[:3]...)
+	want := readAll(t, open(t, bytes.NewReader(first)), 4096)
+	ctx, cancel := context.WithCancel(context.Background())
+	e := &endless{data: bytes.NewReader(first), cancel: func() {}}
+	r := open(t, e)
+	if e.reads > 40 {
+		t.Errorf("%d reads to open it", e.reads)
+	}
+	e.reads, e.cancel = 0, cancel
+	buf := make([]float32, len(want)+2)
+	n, err := r.ReadFrames(ctx, buf)
+	if !errors.Is(err, context.Canceled) || apart(buf[:2*n], want) != 0 {
+		t.Errorf("%d frames, %v", n, err)
+	}
+	// What comes after a lot of it is still found.
+	data := slices.Concat(first, make([]byte, 3<<20), first)
+	if n := len(readAll(t, open(t, stream(data)), 4096)) / 2; n != 6*1024 {
+		t.Errorf("%d frames around junk", n)
+	}
+}
+
 // turning is a context that is canceled when it has been asked some times.
 type turning struct {
 	context.Context
