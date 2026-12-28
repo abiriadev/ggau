@@ -3,6 +3,7 @@ package opus
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"io"
 )
@@ -39,10 +40,12 @@ type pages struct {
 	r      io.Reader
 	br     *bufio.Reader
 	offset int64
+	again  *page // what next returns first
+	limit  int   // how many more false pages to bear with, if not negative
 }
 
 func newPages(r io.Reader) *pages {
-	p := &pages{r: r, br: bufio.NewReaderSize(r, maxPage)}
+	p := &pages{r: r, br: bufio.NewReaderSize(r, maxPage), limit: -1}
 	if s, ok := r.(io.Seeker); ok {
 		if at, err := s.Seek(0, io.SeekCurrent); err == nil {
 			p.s, p.offset = s, at
@@ -56,6 +59,7 @@ func (p *pages) seek(offset int64) error {
 		return err
 	}
 	p.br.Reset(p.r)
+	p.again = nil
 	p.offset = offset
 	return nil
 }
@@ -66,9 +70,17 @@ func (p *pages) skip(n int) {
 }
 
 // next returns the next whole page. It passes over anything else, such as
-// damaged pages. The error is io.EOF at the end.
-func (p *pages) next() (page, error) {
+// damaged pages. The error is io.EOF at the end. After a cancel it can be called
+// again.
+func (p *pages) next(ctx context.Context) (page, error) {
+	if pg := p.again; pg != nil {
+		p.again = nil
+		return *pg, nil
+	}
 	for {
+		if err := ctx.Err(); err != nil {
+			return page{}, err
+		}
 		b, err := p.br.Peek(pageHeader)
 		if err != nil {
 			return page{}, err
@@ -93,6 +105,10 @@ func (p *pages) next() (page, error) {
 			return page{}, err
 		}
 		if err != nil || b[4] != 0 || checksum(b) != binary.LittleEndian.Uint32(b[22:]) {
+			if p.limit == 0 {
+				return page{}, invalid("too many damaged pages")
+			}
+			p.limit = max(p.limit-1, -1)
 			p.skip(1)
 			continue
 		}
@@ -139,6 +155,8 @@ type packets struct {
 	part  []byte // start of a packet that goes on in the next page
 	open  bool   // whether there is one
 	seq   uint32 // of the page before
+	begun bool   // whether there was one
+	lost  bool   // packets are missing before the queued ones
 }
 
 func (q *packets) reset() { *q = packets{} }
@@ -147,8 +165,9 @@ func (q *packets) reset() { *q = packets{} }
 func (q *packets) add(p page) {
 	if p.seq != q.seq+1 {
 		q.open = false // a page is missing
+		q.lost = q.lost || q.begun
 	}
-	q.seq = p.seq
+	q.seq, q.begun = p.seq, true
 	// Without its start, the rest of a packet is of no use.
 	lost := p.flags&flagContinued != 0 && !q.open
 	if p.flags&flagContinued == 0 || lost {
@@ -165,6 +184,8 @@ func (q *packets) add(p page) {
 		}
 		if !lost && len(q.part)+size <= maxPacket {
 			q.queue = append(q.queue, append(q.part, body[:size]...))
+		} else {
+			q.lost = q.lost || !lost
 		}
 		body, size = body[size:], 0
 		q.part, q.open, lost = nil, false, false

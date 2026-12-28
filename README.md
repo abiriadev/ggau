@@ -7,7 +7,7 @@ Audio playback, recording and voice calls for Go, without cgo.
   recording to any sink; level meters.
 - Calls with the system's echo cancellation, Opus, a jitter buffer and clock
   correction. The network is up to the app.
-- Pure-Go decoders for WAV, FLAC, MP3, and Ogg Vorbis; WAV writer.
+- Pure-Go decoders for WAV, FLAC, MP3, Ogg Vorbis, and Ogg Opus; WAV writer.
 - Waveform data for drawing, and virtual devices for tests.
 
 ggau is new and its API may change. BSD builds with a null backend (no devices yet).

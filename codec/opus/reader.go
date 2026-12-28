@@ -4,6 +4,7 @@
 package opus
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -33,6 +34,12 @@ const (
 	// for the decoder to settle. RFC 7845 asks for at least 80 ms, but some
 	// music still differs then. 400 ms take about 2 ms to decode.
 	preroll = rate * 400 / 1000
+	// maxGap is the longest stretch of lost pages that is made up for. A page
+	// that is further away has a wrong position.
+	maxGap = rate * 60 * 10
+	// maxFalse is how many damaged pages are borne with before the first
+	// sound, as each can take long to check.
+	maxFalse = 200
 )
 
 // Reader decodes an Ogg Opus stream at 48 kHz. It implements ggau.Source,
@@ -56,6 +63,7 @@ type Reader struct {
 	last    bool // no more pages
 	dec     opus.Decoder
 	granule int64     // of the next packet
+	gap     int64     // frames lost before it
 	from    int64     // granule of the next frame to return
 	pcm     []float32 // a decoded packet
 	rest    []float32 // what of pcm is not returned yet
@@ -78,13 +86,15 @@ func NewReader(r io.Reader) (*Reader, error) {
 	if r == nil {
 		return nil, invalid("nil reader")
 	}
+	ctx := context.Background()
 	d := &Reader{pages: newPages(r), end: -1, frames: -1}
+	d.pages.limit = maxFalse
 	if b, err := d.pages.br.Peek(4); err != nil && err != io.EOF {
 		return nil, classifyErr(err)
 	} else if string(b) != "OggS" {
 		return nil, invalid("not an Ogg file")
 	}
-	skip, err := d.readHeaders()
+	skip, err := d.readHeaders(ctx)
 	if err != nil {
 		return nil, classifyErr(err)
 	}
@@ -95,31 +105,36 @@ func NewReader(r io.Reader) (*Reader, error) {
 
 	// The first page tells where the granules start: not at 0 if the file was
 	// cut out of a longer one.
-	granule, err := d.fill()
+	granule, err := d.fill(ctx)
 	if err != nil && err != io.EOF {
 		return nil, classifyErr(err)
 	}
+	granule = max(0, granule)
 	for _, p := range d.packets.queue {
 		granule -= int64(duration(p))
 	}
-	d.origin = max(0, granule)
+	d.gap = 0
+	if d.origin = max(0, granule); d.origin > math.MaxInt64/2 {
+		return nil, invalid("starts at granule %d", d.origin)
+	}
 	d.first = d.origin + skip
 	d.granule, d.from = d.origin, d.first
 
 	if d.CanSeek() {
-		if err := d.findEnd(); err != nil {
+		if err := d.findEnd(ctx); err != nil {
 			return nil, classifyErr(err)
 		}
 	}
+	d.pages.limit = -1 // from here on it can be canceled
 	return d, nil
 }
 
 // readHeaders reads up to the audio, and returns how many frames of that are
 // to be left out.
-func (d *Reader) readHeaders() (skip int64, err error) {
+func (d *Reader) readHeaders(ctx context.Context) (skip int64, err error) {
 	// Pages that start streams come first. There may be other streams.
 	for {
-		p, err := d.pages.next()
+		p, err := d.pages.next(ctx)
 		if err != nil {
 			return 0, eofInvalid(err, "no Opus stream")
 		}
@@ -136,13 +151,21 @@ func (d *Reader) readHeaders() (skip int64, err error) {
 	}
 	// Then a packet with the tags, that ends its page. It can be large, with a
 	// picture in it.
-	for {
-		p, err := d.pages.next()
+	for first := true; ; first = false {
+		p, err := d.pages.next(ctx)
 		if err != nil {
 			return 0, eofInvalid(err, "no end of the tags")
 		}
 		if p.serial != d.serial {
+			first = true
 			continue
+		}
+		if p.flags&flagContinued == 0 && !(first && bytes.HasPrefix(p.body, []byte("OpusTags"))) {
+			// The tags, or their end, are lost, and this is audio.
+			d.dataStart = p.offset
+			d.packets.seq = p.seq - 1
+			d.pages.again = &p
+			return skip, nil
 		}
 		for _, n := range p.lacing {
 			if n < 255 {
@@ -183,13 +206,14 @@ func (d *Reader) parseHead(b []byte) (skip int64, err error) {
 }
 
 // fill reads pages until packets are queued, and returns the granule after
-// them. The error is io.EOF if no more come.
-func (d *Reader) fill() (granule int64, err error) {
+// them. It notes in d.gap what was lost before them. The error is io.EOF if no
+// more come. After a cancel it can be called again.
+func (d *Reader) fill(ctx context.Context) (granule int64, err error) {
 	for len(d.packets.queue) == 0 {
 		if d.last {
 			return 0, io.EOF
 		}
-		p, err := d.pages.next()
+		p, err := d.pages.next(ctx)
 		if err != nil {
 			return 0, err
 		}
@@ -207,44 +231,126 @@ func (d *Reader) fill() (granule int64, err error) {
 				d.end = p.granule // may be within the last packet
 			}
 		}
+		if d.packets.lost && len(d.packets.queue) > 0 && p.granule >= 0 {
+			d.packets.lost = false
+			d.gap = d.lostBefore(p)
+		}
 	}
 	return granule, nil
 }
 
+// lostBefore is how many frames are missing before the queued packets, which
+// end in p.
+func (d *Reader) lostBefore(p page) int64 {
+	gap := p.granule - d.granule
+	for _, b := range d.packets.queue {
+		gap -= int64(duration(b))
+	}
+	if p.flags&flagLast != 0 {
+		// The granule may be within the last packet. Whole packets are lost.
+		if n := int64(duration(d.packets.queue[0])); n > 0 {
+			gap = (gap + n - 1) / n * n
+		}
+	}
+	if gap < 0 || gap > maxGap {
+		return 0
+	}
+	return gap
+}
+
 // findEnd finds the last page, and with it the length. It comes back to where
 // it was.
-func (d *Reader) findEnd() error {
+func (d *Reader) findEnd(ctx context.Context) error {
 	back := d.pages.offset
 	size, err := d.pages.s.Seek(0, io.SeekEnd)
 	if err != nil {
 		return err
 	}
-	d.end, d.dataEnd = d.origin, d.dataStart
-	// It is among the last bytes, or else something was put after it.
-	for _, from := range []int64{max(d.dataStart, size-2*maxPage), d.dataStart} {
-		if err := d.pages.seek(from); err != nil {
+	// It is among the last bytes, or else something was put after it, which
+	// takes reading it all.
+	tail := max(d.dataStart, size-2*maxPage)
+	joined, err := d.lastPage(ctx, tail)
+	if err != nil {
+		return err
+	}
+	if tail > d.dataStart && !joined && d.dataEnd > tail {
+		if joined, err = d.goesBack(ctx, tail); err != nil {
 			return err
 		}
-		for {
-			p, err := d.pages.next()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return err
-			}
-			if p.serial == d.serial && p.granule >= 0 {
-				d.end, d.dataEnd = p.granule, p.end
-			} else if p.serial != d.serial && p.flags&flagFirst != 0 {
-				break
-			}
-		}
-		if d.dataEnd > d.dataStart {
-			break
+	}
+	if tail > d.dataStart && (joined || d.dataEnd <= tail) {
+		if _, err := d.lastPage(ctx, d.dataStart); err != nil {
+			return err
 		}
 	}
 	d.frames = max(0, d.end-d.first)
 	return d.pages.seek(back)
+}
+
+// lastPage sets the end from the last page of the stream from an offset on, up
+// to where another file starts. joined tells whether one does.
+func (d *Reader) lastPage(ctx context.Context, from int64) (joined bool, err error) {
+	d.end, d.dataEnd = d.origin, d.dataStart
+	if err := d.pages.seek(from); err != nil {
+		return false, err
+	}
+	for done := false; ; {
+		p, err := d.pages.next(ctx)
+		switch {
+		case err == io.EOF:
+			return false, nil
+		case err != nil:
+			return false, err
+		case p.flags&flagFirst != 0:
+			return true, nil
+		case p.serial != d.serial || done:
+			continue
+		}
+		if p.granule >= 0 {
+			d.end, d.dataEnd = p.granule, p.end
+		}
+		if done = p.flags&flagLast != 0; done && from == d.dataStart {
+			return false, nil
+		}
+	}
+}
+
+// goesBack reports whether a page of the stream before an offset comes later
+// in time than the end that was found. Then that is the end of another file
+// with the same serial number. It looks at half of the file, a quarter and so
+// on: one of these is where the first file is further on than the second is at
+// twice the distance, unless their bitrates are far apart. The first pages it
+// looks at one by one.
+func (d *Reader) goesBack(ctx context.Context, to int64) (bool, error) {
+	later := d.end
+	for size := (d.dataEnd - d.dataStart) / 2; size > maxPage; size /= 2 {
+		p, err := d.pageFrom(ctx, d.dataStart+size, to)
+		if err != nil {
+			return false, err
+		}
+		if p.end == 0 {
+			continue
+		}
+		if p.granule > later || p.flags&flagFirst != 0 {
+			return true, nil
+		}
+		later = p.granule
+	}
+	if err := d.pages.seek(d.dataStart); err != nil {
+		return false, err
+	}
+	for {
+		p, err := d.pages.next(ctx)
+		if err == io.EOF || err == nil && p.offset > d.dataStart+maxPage {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if p.flags&flagFirst != 0 {
+			return true, nil
+		}
+	}
 }
 
 // Format implements ggau.Source.
@@ -273,9 +379,11 @@ func (d *Reader) ReadFrames(ctx context.Context, dst []float32) (n int, err erro
 			return n, d.err
 		}
 		if len(d.rest) == 0 {
-			if err := d.decode(); err == io.EOF {
+			if err := d.decode(ctx); err == io.EOF {
 				d.frames = d.pos
 				d.atEOF = true
+			} else if ctx.Err() != nil {
+				return n, ctx.Err()
 			} else if err != nil {
 				d.err = classifyErr(err)
 			}
@@ -290,17 +398,34 @@ func (d *Reader) ReadFrames(ctx context.Context, dst []float32) (n int, err erro
 }
 
 // decode puts what is to be heard of the next packet in d.rest, which may be
-// nothing. The error is io.EOF at the end.
-func (d *Reader) decode() error {
+// nothing. In place of lost packets it puts silence. The error is io.EOF at the
+// end.
+func (d *Reader) decode(ctx context.Context) error {
 	if d.end >= 0 && d.granule >= d.end {
 		return io.EOF
 	}
-	if _, err := d.fill(); err != nil {
-		return err
+	if d.gap == 0 {
+		if _, err := d.fill(ctx); err != nil {
+			return err
+		}
+	}
+	if d.gap > 0 {
+		n := int(min(d.gap, maxFrames))
+		if d.gap -= int64(n); d.gap == 0 {
+			// What the decoder remembers is from before.
+			if err := d.dec.Init(rate, d.format.Channels); err != nil {
+				return err
+			}
+		}
+		pcm := d.pcm[:n*d.format.Channels]
+		clear(pcm)
+		d.put(pcm)
+		return nil
 	}
 	packet := d.packets.pop()
 	n := duration(packet)
 	if n == 0 {
+		d.packets.lost = true // for how long, the next page tells
 		return nil
 	}
 	ch := d.format.Channels
@@ -318,26 +443,32 @@ func (d *Reader) decode() error {
 			return err
 		}
 	}
-	start := d.granule
-	d.granule += int64(n)
-	from, to := max(d.from, start), d.granule
-	if d.end >= 0 {
-		to = min(to, d.end)
-	}
-	if from >= to {
-		return nil
-	}
-	d.from = to
-	d.rest = pcm[int(from-start)*ch : int(to-start)*ch]
-	for i, v := range d.rest {
+	for i, v := range pcm {
 		// The conversion keeps the product and the check apart: fused into one
 		// operation they would find any number not finite.
 		if v = float32(v * d.gain); v-v != 0 {
 			v = 0
 		}
-		d.rest[i] = v
+		pcm[i] = v
 	}
+	d.put(pcm)
 	return nil
+}
+
+// put moves on by pcm, and leaves in d.rest what of it is to be heard.
+func (d *Reader) put(pcm []float32) {
+	ch := d.format.Channels
+	start := d.granule
+	d.granule += int64(len(pcm) / ch)
+	from, to := max(d.from, start), d.granule
+	if d.end >= 0 {
+		to = min(to, d.end)
+	}
+	if from >= to {
+		return
+	}
+	d.from = to
+	d.rest = pcm[int(from-start)*ch : int(to-start)*ch]
 }
 
 // SeekFrame implements ggau.Seeker. A frame past the end moves to the end. It
@@ -359,6 +490,7 @@ func (d *Reader) SeekFrame(ctx context.Context, target int64) error {
 		d.atEOF = true
 		return nil
 	}
+	d.atEOF = false
 	if err := d.jump(ctx, d.first+target); err != nil {
 		if ctx.Err() != nil {
 			d.err = ctx.Err()
@@ -368,7 +500,6 @@ func (d *Reader) SeekFrame(ctx context.Context, target int64) error {
 		return d.err
 	}
 	d.pos = target
-	d.atEOF = false
 	return nil
 }
 
@@ -387,7 +518,7 @@ func (d *Reader) jump(ctx context.Context, to int64) error {
 		if hi-lo > maxPage {
 			mid = lo + (hi-lo)/2
 		}
-		p, err := d.pageFrom(mid, hi)
+		p, err := d.pageFrom(ctx, mid, hi)
 		if err != nil {
 			return err
 		}
@@ -404,6 +535,7 @@ func (d *Reader) jump(ctx context.Context, to int64) error {
 
 	d.packets.reset()
 	d.last = false
+	d.gap = 0
 	d.granule, d.from = granule, to
 	if at < 0 {
 		if err := d.pages.seek(d.dataStart); err != nil {
@@ -414,24 +546,24 @@ func (d *Reader) jump(ctx context.Context, to int64) error {
 		if err := d.pages.seek(at); err != nil {
 			return err
 		}
-		p, err := d.pages.next()
+		p, err := d.pages.next(ctx)
 		if err != nil {
 			return err
 		}
 		d.packets.add(p)
-		d.packets.queue = nil
+		d.packets.queue, d.packets.lost = nil, false
 	}
 	return d.dec.Init(rate, d.format.Channels)
 }
 
 // pageFrom returns the first page of the stream in [from, to) that has a
 // granule, or a zero page.
-func (d *Reader) pageFrom(from, to int64) (page, error) {
+func (d *Reader) pageFrom(ctx context.Context, from, to int64) (page, error) {
 	if err := d.pages.seek(from); err != nil {
 		return page{}, err
 	}
 	for {
-		p, err := d.pages.next()
+		p, err := d.pages.next(ctx)
 		if err == io.EOF || err == nil && p.offset >= to {
 			return page{}, nil
 		}
