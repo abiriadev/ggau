@@ -135,7 +135,7 @@ ggau/internal/driver   엔진과 드라이버 사이의 계약
 ggau/internal/...      coreaudio, wasapi, linuxaudio(PulseAudio, ALSA), webaudio(js/wasm), null
 ggau/internal/mix      리샘플러, 링 버퍼
 
-ggui/audio             컨트롤러, Waveform, LevelMeter (ggui 저장소, 아직 없음)
+ggui/audio             컨트롤러, Waveform, LevelMeter, audiotest (ggui 저장소에 구현됨)
 ```
 
 ```
@@ -327,7 +327,7 @@ call.Stats()                    // 끊긴 횟수, 버퍼 길이, 손실
 
 ## 9. ggui 연동
 
-아직 구현하지 않았다. ggau가 안정된 뒤 ggui 저장소에서 만든다.
+ggui 저장소의 선택 패키지 `github.com/ironpark/ggui/audio`(테스트 시계 동기화 도우미 `audio/audiotest`, 예제 `examples/audio`)로 구현했다. ggui 공개 API와 `ui/theme`만 사용하며, import하지 않는 앱은 오디오 코드를 링크하지 않는다.
 
 ```go
 track := audio.NewController(b, eng, src) // b가 언마운트되면 정리
@@ -361,7 +361,7 @@ ui.Slider(track.Progress(), 0, 1).Step(0).OnCommit(track.SeekProgress)
 
 ## 10. 권한
 
-- macOS의 `NSMicrophoneUsageDescription`은 `ggui.toml`의 `[macos.plist]`로 넣는다(**확인**). hardened runtime에서는 오디오 입력 entitlement도 필요하며 `entitlements`로 지정한다.
+- macOS의 `NSMicrophoneUsageDescription`은 `ggui.toml`의 `[macos.plist]`로 넣는다(`cmd/ggui/internal/build/macos.go`의 `PlistExtra` → `Info.plist` 병합 확인 완료). hardened runtime에서는 오디오 입력 entitlement도 필요하며 `macos.entitlements`로 지정한다.
 - 권한 거부는 장치 없음과 다른 오류로 돌려준다.
 - 권한 창에 답하지 않으면 계속 기다릴 수 있다. 여는 함수의 `ctx`로 취소하고, 취소한 뒤 늦게 열린 마이크는 바로 닫는다.
 - 녹음과 통화를 시작할 때만 마이크를 연다. `New`와 장치 목록 조회는 권한 창을 띄우지 않아야 한다.
@@ -410,7 +410,7 @@ ui.Slider(track.Progress(), 0, 1).Step(0).OnCommit(track.SeekProgress)
 1. Windows에서 실제 마이크, 에코 제거, 장치 변경을 확인한다.
 2. macOS의 에코 감소량을 다시 재고, 블루투스와 장치 변경을 확인한다.
 3. 실제 Linux 기기와 4코어급 기기에서 재고, 두 기기 간 실제 통화를 해 본다.
-4. ggui에 `ggui/audio`를 만든다.
+4. ~~ggui에 `ggui/audio`를 만든다.~~ (`github.com/ironpark/ggui/audio`, `audio/audiotest`, `examples/audio` 구현 완료)
 5. 브라우저(Chrome/Safari/Firefox) 실환경에서 WebAudio 재생·녹음을 수동 확인한다.
 
 ## 부록 A. 측정
