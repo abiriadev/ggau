@@ -130,9 +130,12 @@ func (s *adts) frame(b []byte) (int, error) {
 
 func (s *adts) next(ctx context.Context) ([]byte, error) {
 	if s.learnt && len(s.kept) > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		b := s.kept[0]
 		s.kept = s.kept[1:]
-		return b, ctx.Err()
+		return b, nil
 	}
 	if err := s.in.skip(s.size); err != nil {
 		return nil, err
