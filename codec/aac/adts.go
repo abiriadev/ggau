@@ -81,7 +81,9 @@ func (s *adts) skipTag() error {
 	if s.in.s != nil {
 		return s.in.seek(s.in.at + int64(size))
 	}
-	s.in.skip(size)
+	if err := s.in.skip(size); err != io.EOF {
+		return err
+	}
 	return nil
 }
 
@@ -132,7 +134,9 @@ func (s *adts) next(ctx context.Context) ([]byte, error) {
 		s.kept = s.kept[1:]
 		return b, ctx.Err()
 	}
-	s.in.skip(s.size)
+	if err := s.in.skip(s.size); err != nil {
+		return nil, err
+	}
 	s.size = 0
 	for {
 		if err := ctx.Err(); err != nil {
@@ -162,7 +166,9 @@ func (s *adts) next(ctx context.Context) ([]byte, error) {
 		if at := bytes.IndexByte(b[1:], 0xff); at >= 0 {
 			n = at + 1
 		}
-		s.in.skip(n)
+		if err := s.in.skip(n); err != nil {
+			return nil, err
+		}
 		if s.first == nil {
 			if s.junk += n; s.junk > maxJunk {
 				return nil, invalid("no AAC frames")

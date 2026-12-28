@@ -552,6 +552,47 @@ func TestFailedSeek(t *testing.T) {
 	}
 }
 
+// hiccup fails once, when it has read some bytes.
+type hiccup struct {
+	*bytes.Reader
+	after int
+	done  bool
+}
+
+var errHiccup = errors.New("hiccup")
+
+func (h *hiccup) Read(p []byte) (int, error) {
+	if h.done {
+		return h.Reader.Read(p)
+	}
+	if h.after == 0 {
+		h.done = true
+		return 0, errHiccup
+	}
+	n, err := h.Reader.Read(p[:min(len(p), h.after)])
+	h.after -= n
+	return n, err
+}
+
+// An error of the reader is not taken for a damaged file.
+func TestReadErrors(t *testing.T) {
+	m4a := stereoFilm(t).bytes()
+	large := slices.Concat(m4a[:16], u32(1), []byte("free"), u64(16), m4a[16:])
+	tag := append([]byte("ID3\x04\x00\x00\x00\x08\x00\x00"), make([]byte, 8<<14)...)
+	tagged := slices.Concat(tag, load(t, "stereo.aac"))
+	for name, r := range map[string]io.Reader{
+		"at a box":        &hiccup{Reader: bytes.NewReader(m4a), after: 16},
+		"at a large box":  &hiccup{Reader: bytes.NewReader(large), after: 24},
+		"in the index":    &hiccup{Reader: bytes.NewReader(m4a), after: len(m4a) - 100},
+		"in a tag":        struct{ io.Reader }{&hiccup{Reader: bytes.NewReader(tagged), after: 100000}},
+		"after the first": struct{ io.Reader }{&hiccup{Reader: bytes.NewReader(tagged), after: len(tag) + 1000}},
+	} {
+		if _, err := aac.NewReader(r); !errors.Is(err, errHiccup) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestErrors(t *testing.T) {
 	data := load(t, "stereo.m4a")
 	two := stereoFilm(t)

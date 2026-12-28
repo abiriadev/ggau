@@ -48,16 +48,19 @@ func (in *input) jump(to int64) error {
 // seek goes to an offset, by reading on if it is near.
 func (in *input) seek(to int64) error {
 	if n := to - in.at; n >= 0 && n <= int64(in.br.Buffered()) {
-		in.skip(int(n))
-		return nil
+		return in.skip(int(n))
 	}
 	return in.jump(to)
 }
 
-func (in *input) skip(n int) {
-	n, _ = in.br.Discard(n)
+func (in *input) skip(n int) error {
+	n, err := in.br.Discard(n)
 	in.at += int64(n)
+	return err
 }
+
+// ended reports whether an error only tells that there is no more.
+func ended(err error) bool { return err == io.EOF || err == io.ErrUnexpectedEOF }
 
 // read fills b.
 func (in *input) read(b []byte) error {
