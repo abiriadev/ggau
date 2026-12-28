@@ -138,6 +138,7 @@ func (d *Reader) probe(ctx context.Context) error {
 		return err
 	}
 	good := false
+	config := dec.Config() // as the units that could be decoded have it
 	var last error
 	for range probed {
 		unit, err := d.units.next(ctx)
@@ -156,10 +157,12 @@ func (d *Reader) probe(ctx context.Context) error {
 		})
 		if err != nil {
 			last = err
-			dec.Reset()
+			if dec, err = renew(dec, config); err != nil {
+				return err
+			}
 			continue
 		}
-		good = true
+		good, config = true, dec.Config()
 	}
 	if !good {
 		if last != nil {
@@ -168,8 +171,7 @@ func (d *Reader) probe(ctx context.Context) error {
 		return invalid("no audio")
 	}
 	// A decoder that knows from the start gives the same for each unit.
-	d.config = dec.Config()
-	if d.dec, err = aac.NewDecoder(d.config); err != nil {
+	if d.dec, err = aac.NewDecoder(config); err != nil {
 		return err
 	}
 	c := d.dec.Config()
@@ -188,6 +190,9 @@ func (d *Reader) probe(ctx context.Context) error {
 		d.size *= int64(s.blocks)
 	}
 	d.format = ggau.Format{SampleRate: rate, Channels: min(c.Channels, 2)}
+	if !d.format.Valid() {
+		return unsupported("%d Hz", rate)
+	}
 	d.mix = downmix(c.Channels, c.ChannelConfig)
 	d.out = make([]float32, d.size*int64(d.format.Channels))
 	return d.units.seek(ctx, 0)
@@ -258,11 +263,7 @@ func (d *Reader) read(ctx context.Context) error {
 	ch := d.format.Channels
 	if unit == nil || err != nil || len(d.pcm) != want || d.dec.Config().Channels != channels {
 		clear(d.out)
-		// What the decoder remembers does not belong to what comes next, and
-		// it may have taken over another form.
-		if d.dec.Config() == d.config {
-			d.dec.Reset()
-		} else if d.dec, err = aac.NewDecoder(d.config); err != nil {
+		if d.dec, err = renew(d.dec, d.config); err != nil {
 			return err
 		}
 	} else if d.mix == nil {
@@ -294,6 +295,21 @@ func (d *Reader) read(ctx context.Context) error {
 	d.from = to
 	d.rest = d.out[int(from-start)*ch : int(to-start)*ch]
 	return nil
+}
+
+// renew returns a decoder to go on with after a damaged unit. What the old one
+// remembers does not belong to what comes next, and it may have taken over
+// another form from the unit. It is returned as it is with an error.
+func renew(dec *aac.Decoder, config aac.Config) (*aac.Decoder, error) {
+	if dec.Config() == config {
+		dec.Reset()
+		return dec, nil
+	}
+	fresh, err := aac.NewDecoder(config)
+	if err != nil {
+		return dec, err
+	}
+	return fresh, nil
 }
 
 // SeekFrame implements ggau.Seeker. A frame past the end moves to the end. It
