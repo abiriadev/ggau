@@ -679,3 +679,31 @@ func TestHomunOpusTamper(t *testing.T) {
 		}
 	}, homun.WithChecks(300))
 }
+
+// A page of another stream may come between the head and the tags. The tags are
+// still not taken for audio, which would move the start to 0.
+func TestOtherStreamBeforeTags(t *testing.T) {
+	const cut = 48000 * 3600 // the file starts within a longer one
+	pages := split(load(t, "stereo.opus"))
+	full := readAll(t, open(t, bytes.NewReader(slices.Concat(pages...))), 512)
+	other := slices.Clone(pages[2])
+	other[5] = 2
+	binary.LittleEndian.PutUint64(other[6:], 0)
+	binary.LittleEndian.PutUint32(other[14:], 777)
+	data := slices.Concat(pages[0], sum(other), pages[1])
+	for _, p := range pages[2:] {
+		p = slices.Clone(p)
+		binary.LittleEndian.PutUint64(p[6:], binary.LittleEndian.Uint64(p[6:])+cut)
+		data = append(data, sum(p)...)
+	}
+	r := open(t, bytes.NewReader(data))
+	if n, _ := r.Frames(); n != int64(len(full)/2) {
+		t.Errorf("%d frames, want %d", n, len(full)/2)
+	}
+	if got := readAll(t, r, 512); !slices.Equal(got, full) {
+		t.Errorf("read %d frames, want %d", len(got)/2, len(full)/2)
+	}
+	if got := readAll(t, open(t, stream(data)), 512); !slices.Equal(got, full) {
+		t.Errorf("read %d frames as a stream, want %d", len(got)/2, len(full)/2)
+	}
+}
