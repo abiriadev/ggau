@@ -1,6 +1,6 @@
 // Package aac decodes AAC audio files that are ADTS streams (.aac). A Reader
-// implements ggau.Source, ggau.Seeker and ggau.Sized. It reads AAC-LC of
-// one or two channels.
+// implements ggau.Source, ggau.Seeker and ggau.Sized. It reads AAC-LC, HE-AAC
+// and HE-AAC v2, of one or two channels.
 package aac
 
 import (
@@ -32,6 +32,9 @@ const (
 	// preroll is how many units are decoded and left out before the target of
 	// a seek. Each overlaps with the one before.
 	preroll = 2
+	// prerollHE is that for HE-AAC, which needs a header that comes about
+	// every half second.
+	prerollHE = 32
 )
 
 // Reader decodes an AAC file. It implements ggau.Source, ggau.Seeker and
@@ -131,11 +134,15 @@ func (d *Reader) probe(ctx context.Context) error {
 	if c.Channels < 1 || c.Channels > maxChannels {
 		return unsupported("%d channels", c.Channels)
 	}
-	if c.SBR {
-		return unsupported("HE-AAC")
+	rate := c.SampleRate
+	d.size = int64(c.FrameLength)
+	if c.SBR && c.ExtSampleRate > 0 {
+		if rate = c.ExtSampleRate; rate != c.SampleRate {
+			d.size *= 2
+		}
 	}
-	d.size = int64(c.FrameLength) * int64(d.units.blocks)
-	d.format = ggau.Format{SampleRate: c.SampleRate, Channels: c.Channels}
+	d.size *= int64(d.units.blocks)
+	d.format = ggau.Format{SampleRate: rate, Channels: c.Channels}
 	d.out = make([]float32, d.size*int64(d.format.Channels))
 	return d.units.seek(ctx, 0)
 }
@@ -255,7 +262,11 @@ func (d *Reader) SeekFrame(ctx context.Context, target int64) error {
 		return nil
 	}
 	d.atEOF = false
-	unit := max(0, target/d.size-preroll)
+	before := int64(preroll)
+	if d.config.SBR {
+		before = prerollHE
+	}
+	unit := max(0, target/d.size-before)
 	if err := d.units.seek(ctx, unit); err != nil {
 		if ctx.Err() != nil {
 			d.err = ctx.Err()
