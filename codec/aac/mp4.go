@@ -465,8 +465,13 @@ func (f *mp4) span(rate int, size int64) (first, end int64) {
 	all := int64(len(f.sizes)) * size
 	if g := f.gapless; g != nil && g[2] > 0 {
 		// HE-AAC may count at half the rate. The number of units tells, which
-		// is also a check.
-		for _, k := range []int64{1, 2} {
+		// is also a check. In a short file both may fit: the one that leaves
+		// out less is right.
+		scales := []int64{2, 1}
+		if rate == f.config.SampleRate {
+			scales = scales[1:]
+		}
+		for _, k := range scales {
 			if sum := k * (g[0] + g[1] + g[2]); sum <= all && sum > all-2*size {
 				return k * g[0], k * (g[0] + g[2])
 			}
