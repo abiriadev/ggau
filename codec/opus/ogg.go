@@ -11,8 +11,9 @@ const (
 	pageHeader = 27
 	// maxPage is the size of the largest Ogg page.
 	maxPage = pageHeader + 255 + 255*255
-	// maxPacket is the size of the largest Opus packet: 48 frames.
-	maxPacket = 48*1275 + 100
+	// maxPacket is the size of the largest packet: 48 frames in each of 8
+	// streams.
+	maxPacket = 8 * (48*1275 + 100)
 )
 
 // Flags of a page.

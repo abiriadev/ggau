@@ -281,18 +281,78 @@ func near(a, b []float32) bool {
 	return slices.EqualFunc(a, b, func(x, y float32) bool { return math.Abs(float64(x-y)) < 1e-6 })
 }
 
+// header is the file with six channels, with a byte of its header changed.
+func header(t *testing.T, at int, v byte) []byte {
+	pages := split(load(t, "surround.opus"))
+	pages[0][28+at] = v
+	sum(pages[0])
+	return slices.Concat(pages...)
+}
+
+// Six channels, each with a tone of its own, are mixed to two.
+func TestSurround(t *testing.T) {
+	data := load(t, "surround.opus")
+	r := open(t, bytes.NewReader(data))
+	if got := r.Format(); got != (ggau.Format{SampleRate: 48000, Channels: 2}) {
+		t.Fatalf("Format = %+v", got)
+	}
+	full := readAll(t, r, 512)
+	if n, _ := r.Frames(); n != 24000 || len(full) != 2*24000 {
+		t.Fatalf("%d frames, read %d", n, len(full)/2)
+	}
+	hz := []float64{440, 1000, 660, 1500, 2000, 60}
+	gain := [2][]float64{ // RFC 7845, figure 7
+		{0.529067, 0.374107, 0, 0.458186, 0.264534, 0.374107},
+		{0, 0.374107, 0.529067, 0.264534, 0.458186, 0.374107},
+	}
+	for out, gain := range gain {
+		for c, f := range hz {
+			// How much of the tone there is, over whole periods of all.
+			var re, im float64
+			const from, n = 4800, 14400
+			for i := from; i < from+n; i++ {
+				sin, cos := math.Sincos(2 * math.Pi * f * float64(i) / 48000)
+				re += float64(full[2*i+out]) * sin * 2 / n
+				im += float64(full[2*i+out]) * cos * 2 / n
+			}
+			if got, want := math.Hypot(re, im), 0.25*gain[c]; math.Abs(got-want) > 0.004 {
+				t.Errorf("output %d has %.4f of channel %d, want %.4f", out, got, c, want)
+			}
+		}
+	}
+	if err := r.SeekFrame(context.Background(), 20000); err != nil {
+		t.Fatal(err)
+	}
+	got := readAll(t, r, 512)
+	for i, v := range got {
+		if math.Abs(float64(v-full[40000+i])) > 1e-4 {
+			t.Fatalf("differs %d frames after a seek", i/2)
+		}
+	}
+	// With the left front muted only its tone is gone.
+	muted := readAll(t, open(t, bytes.NewReader(header(t, 21, 255))), 512)
+	for i := 1; i < len(full); i += 2 {
+		if muted[i] != full[i] {
+			t.Fatal("muting a left channel changes the right")
+		}
+	}
+}
+
 func TestErrors(t *testing.T) {
 	data := load(t, "stereo.opus")
 	for name, tc := range map[string]struct {
 		r    io.Reader
 		want error
 	}{
-		"nil":          {nil, opus.ErrInvalid},
-		"empty":        {bytes.NewReader(nil), opus.ErrInvalid},
-		"no Ogg":       {bytes.NewReader([]byte("not an ogg file")), opus.ErrInvalid},
-		"half a page":  {bytes.NewReader(data[:20]), opus.ErrInvalid},
-		"only a head":  {bytes.NewReader(split(data)[0]), opus.ErrInvalid},
-		"six channels": {bytes.NewReader(load(t, "surround.opus")), opus.ErrUnsupported},
+		"nil":            {nil, opus.ErrInvalid},
+		"empty":          {bytes.NewReader(nil), opus.ErrInvalid},
+		"no Ogg":         {bytes.NewReader([]byte("not an ogg file")), opus.ErrInvalid},
+		"half a page":    {bytes.NewReader(data[:20]), opus.ErrInvalid},
+		"only a head":    {bytes.NewReader(split(data)[0]), opus.ErrInvalid},
+		"no such stream": {bytes.NewReader(header(t, 21, 9)), opus.ErrInvalid},
+		"no streams":     {bytes.NewReader(header(t, 19, 0)), opus.ErrInvalid},
+		"more coupled":   {bytes.NewReader(header(t, 20, 5)), opus.ErrInvalid},
+		"ambisonics":     {bytes.NewReader(header(t, 18, 2)), opus.ErrUnsupported},
 	} {
 		if _, err := opus.NewReader(tc.r); !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v, want %v", name, err, tc.want)
@@ -332,9 +392,9 @@ func TestPlays(t *testing.T) {
 
 // Whatever a file holds, reading it ends and samples are finite.
 func TestHomunOpusTamper(t *testing.T) {
-	files := [][]byte{load(t, "stereo.opus"), load(t, "mono.opus")}
+	files := [][]byte{load(t, "stereo.opus"), load(t, "mono.opus"), load(t, "surround.opus")}
 	homun.Check(t, func(t *homun.T) {
-		pages := split(slices.Clone(files[t.Draw("file", gen.IntRange(0, 1))]))
+		pages := split(slices.Clone(files[t.Draw("file", gen.IntRange(0, 2))]))
 		for range t.Draw("changes", gen.IntRange(1, 6)) {
 			p := pages[t.Draw("page", gen.IntRange(0, len(pages)-1))]
 			p[t.Draw("at", gen.IntRange(0, len(p)-1))] = byte(t.Draw("value", gen.IntRange(0, 255)))
