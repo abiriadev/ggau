@@ -436,3 +436,41 @@ func TestFormatHelpers(t *testing.T) {
 		t.Fatalf("zero format unexpected: %v %d %v", zero.Valid(), zero.Frames(time.Second), zero.Duration(100))
 	}
 }
+
+func TestBlockedOutputAndRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := ggautest.NewWorld()
+		w.FailOpens(ggau.ErrBlocked)
+		eng := w.AsyncEngine(ggau.Config{})
+		defer eng.Close()
+
+		var errs []ggau.StreamError
+		cancel := ggau.On(eng, func(e ggau.StreamError) { errs = append(errs, e) })
+		defer cancel()
+
+		p := eng.NewPlayer(endless(0.5))
+		defer p.Close()
+		p.Play()
+		w.Run(50 * ms)
+		synctest.Wait()
+
+		if len(errs) != 1 || !errors.Is(errs[0].Err, ggau.ErrBlocked) || errs[0].Retrying || errs[0].Origin != eng {
+			t.Fatalf("unexpected StreamError: %+v", errs)
+		}
+		if p.State() != ggau.Paused {
+			t.Fatalf("expected player paused when blocked, got %v", p.State())
+		}
+
+		// User interaction unblocks playback: calling Play again succeeds.
+		p.Play()
+		w.Run(100 * ms)
+		synctest.Wait()
+		if p.State() != ggau.Playing {
+			t.Fatalf("expected player playing after retry, got %v", p.State())
+		}
+		heard := w.Speaker("").Take()
+		if len(heard) == 0 || heard[len(heard)-1] != 0.5 {
+			t.Fatalf("expected audible output after unblock, last=%v", heard)
+		}
+	})
+}

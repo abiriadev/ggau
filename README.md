@@ -2,14 +2,15 @@
 
 Audio playback, recording and voice calls for Go, without cgo.
 
-- **macOS**: CoreAudio. **Windows**: WASAPI. **Linux**: PulseAudio, PipeWire or ALSA.
+- **macOS**: CoreAudio. **Windows**: WASAPI. **Linux**: PulseAudio, PipeWire or ALSA. **Browser (`js/wasm`)**: WebAudio (playback & recording).
 - Players with seek, seamless loops, fades, mute, state callbacks and buses;
   recording to any sink; level meters.
 - Calls with the system's echo cancellation, Opus, a jitter buffer and clock
   correction. The network is up to the app.
+- Pure-Go decoders for WAV, FLAC, MP3, and Ogg Vorbis; WAV writer.
 - Waveform data for drawing, and virtual devices for tests.
 
-ggau is new and its API may change. Browsers and BSD build but have no devices yet.
+ggau is new and its API may change. BSD builds with a null backend (no devices yet).
 
 ```go
 eng := ggau.New(ggau.Config{})
@@ -48,7 +49,10 @@ call.NewPlayer(peer).Play()
 | Package | |
 |---|---|
 | `ggau` | engine, players, recorders, sessions, devices |
-| `codec/wav` | WAV files |
+| `codec/wav` | WAV reader and writer |
+| `codec/flac` | FLAC reader |
+| `codec/mp3` | MP3 reader |
+| `codec/vorbis` | Ogg Vorbis reader |
 | `voice` | Opus packets to and from a session |
 | `peaks` | waveforms at every zoom level |
 | `ggautest` | virtual speakers, microphones and time |

@@ -1,7 +1,9 @@
 package ggau
 
 import (
+	"context"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -56,6 +58,56 @@ func TestUnusedEngineOpensNothing(t *testing.T) {
 	e.Close()
 	if _, err := e.Devices(t.Context(), Output); err != ErrClosed {
 		t.Fatal(err)
+	}
+}
+
+type fakeIncompleteBackend struct {
+	incomplete atomic.Bool
+}
+
+func (*fakeIncompleteBackend) Name() string { return "fake" }
+func (*fakeIncompleteBackend) Close() error { return nil }
+func (b *fakeIncompleteBackend) Devices(ctx context.Context, kind driver.Kind) ([]driver.DeviceInfo, error) {
+	list, _, err := b.ListDevices(ctx, kind)
+	return list, err
+}
+func (b *fakeIncompleteBackend) ListDevices(_ context.Context, kind driver.Kind) ([]driver.DeviceInfo, bool, error) {
+	if b.incomplete.Load() {
+		return nil, true, nil
+	}
+	return []driver.DeviceInfo{{ID: "def", Name: "Default", Kind: kind, Default: true}}, false, nil
+}
+func (*fakeIncompleteBackend) Watch(func()) (func(), error) { return nil, driver.ErrUnsupported }
+func (*fakeIncompleteBackend) OpenOutput(context.Context, driver.OutputConfig) (driver.Stream, error) {
+	return nil, driver.ErrUnsupported
+}
+func (*fakeIncompleteBackend) OpenInput(context.Context, driver.InputConfig) (driver.Stream, error) {
+	return nil, driver.ErrUnsupported
+}
+func (*fakeIncompleteBackend) OpenDuplex(context.Context, driver.DuplexConfig) (driver.Duplex, error) {
+	return nil, driver.ErrUnsupported
+}
+
+func TestDeviceListIncomplete(t *testing.T) {
+	fb := &fakeIncompleteBackend{}
+	fb.incomplete.Store(true)
+	e := newEngine(Config{}, func() (driver.Backend, error) { return fb, nil })
+	e.sync = true
+	e.out = newOutput(e)
+	defer e.Close()
+
+	list, err := e.Devices(t.Context(), Output)
+	if err != nil || !list.Incomplete || len(list.Devices) != 0 {
+		t.Fatalf("incomplete list = %+v, err=%v", list, err)
+	}
+	fb.incomplete.Store(false)
+	list, err = e.Devices(t.Context(), Output)
+	if err != nil || list.Incomplete || len(list.Devices) != 1 {
+		t.Fatalf("complete list = %+v, err=%v", list, err)
+	}
+	def, ok := list.Default()
+	if !ok || def.ID != "def" {
+		t.Fatalf("Default = (%+v, %v)", def, ok)
 	}
 }
 

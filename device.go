@@ -70,19 +70,20 @@ func (e *Engine) Devices(ctx context.Context, kind DeviceKind) (DeviceList, erro
 	}
 	e.devs.start()
 	type answer struct {
-		infos []driver.DeviceInfo
-		err   error
+		infos      []driver.DeviceInfo
+		incomplete bool
+		err        error
 	}
 	c := make(chan answer, 1) // the driver might ignore ctx
 	go func() {
 		defer e.reads.Done()
 		b, err := e.backend()
 		if err != nil {
-			c <- answer{nil, err}
+			c <- answer{err: err}
 			return
 		}
-		infos, err := e.devs.read(ctx, b, driver.Kind(kind))
-		c <- answer{infos, err}
+		infos, incomplete, err := e.devs.read(ctx, b, driver.Kind(kind))
+		c <- answer{infos, incomplete, err}
 	}()
 	var a answer
 	select {
@@ -99,7 +100,7 @@ func (e *Engine) Devices(ctx context.Context, kind DeviceKind) (DeviceList, erro
 	for i, d := range a.infos {
 		ds[i] = Device{ID: d.ID, Name: d.Name, Kind: DeviceKind(d.Kind), Default: d.Default}
 	}
-	return DeviceList{Devices: ds}, nil
+	return DeviceList{Devices: ds, Incomplete: a.incomplete}, nil
 }
 
 // devices follows the system's device lists, for the app and to try again when
@@ -118,8 +119,9 @@ type devices struct {
 }
 
 type deviceList struct {
-	infos []driver.DeviceInfo
-	at    uint64 // clock of the read; 0 if there was none
+	infos      []driver.DeviceInfo
+	incomplete bool
+	at         uint64 // clock of the read; 0 if there was none
 }
 
 // start begins to follow the lists. In synchronous mode the first read is over
@@ -178,23 +180,32 @@ func (d *devices) refresh(b driver.Backend) {
 }
 
 // read reads one list, keeps it, and wakes the streams if it changed.
-func (d *devices) read(ctx context.Context, b driver.Backend, kind driver.Kind) ([]driver.DeviceInfo, error) {
+func (d *devices) read(ctx context.Context, b driver.Backend, kind driver.Kind) ([]driver.DeviceInfo, bool, error) {
 	d.mu.Lock()
 	d.clock++
 	at := d.clock
 	d.mu.Unlock()
-	infos, err := b.Devices(ctx, kind)
+	var (
+		infos      []driver.DeviceInfo
+		incomplete bool
+		err        error
+	)
+	if lister, ok := b.(driver.DeviceLister); ok {
+		infos, incomplete, err = lister.ListDevices(ctx, kind)
+	} else {
+		infos, err = b.Devices(ctx, kind)
+	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	d.mu.Lock()
 	l := &d.lists[kind]
 	if at < l.at {
 		d.mu.Unlock()
-		return infos, nil // a newer read was faster
+		return infos, incomplete, nil // a newer read was faster
 	}
-	changed := l.at > 0 && !slices.Equal(infos, l.infos)
-	l.infos, l.at = slices.Clone(infos), at
+	changed := l.at > 0 && (!slices.Equal(infos, l.infos) || l.incomplete != incomplete)
+	l.infos, l.incomplete, l.at = slices.Clone(infos), incomplete, at
 	if changed {
 		d.seq++
 	}
@@ -203,7 +214,7 @@ func (d *devices) read(ctx context.Context, b driver.Backend, kind driver.Kind) 
 		d.eng.events.emit(DevicesChanged{})
 		d.eng.links(func(l *link) { signal(l.wake) })
 	}
-	return infos, nil
+	return infos, incomplete, nil
 }
 
 // missing guesses which of several named devices is gone, for an event.
@@ -237,5 +248,7 @@ func (d *devices) close() {
 
 // permanent reports whether opening again is pointless until the user acts.
 func permanent(err error) bool {
-	return errors.Is(err, driver.ErrUnsupported) || errors.Is(err, driver.ErrPermission)
+	return errors.Is(err, driver.ErrUnsupported) ||
+		errors.Is(err, driver.ErrPermission) ||
+		errors.Is(err, driver.ErrBlocked)
 }

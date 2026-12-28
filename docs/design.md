@@ -124,12 +124,15 @@ no-cgo 출력 드라이버를 가져온다. 기능은 플랫폼마다 다르다(
 
 ```
 ggau/                  Format, Source, Sink, Clip, Engine, Player, Bus, Recorder, Session, Device
-ggau/codec/wav         WAV 읽기와 쓰기. flac, mp3, vorbis는 다음에
+ggau/codec/wav         WAV 읽기와 쓰기
+ggau/codec/flac        FLAC 읽기 (mewkiz/flac)
+ggau/codec/mp3         MP3 읽기 (hajimehoshi/go-mp3)
+ggau/codec/vorbis      Ogg Vorbis 읽기 (jfreymuth/oggvorbis)
 ggau/voice             Opus 송수신, 지터 버퍼, 손실 은닉, 클럭 보정
 ggau/peaks             파형용 다단계 min/max/RMS
 ggau/ggautest          가상 마이크와 스피커, 수동 시계
 ggau/internal/driver   엔진과 드라이버 사이의 계약
-ggau/internal/...      coreaudio, wasapi, linuxaudio(PulseAudio, ALSA), null
+ggau/internal/...      coreaudio, wasapi, linuxaudio(PulseAudio, ALSA), webaudio(js/wasm), null
 ggau/internal/mix      리샘플러, 링 버퍼
 
 ggui/audio             컨트롤러, Waveform, LevelMeter (ggui 저장소, 아직 없음)
@@ -145,7 +148,7 @@ ggui/audio             컨트롤러, Waveform, LevelMeter (ggui 저장소, 아�
 
 내부 형식은 float32 인터리브, 48kHz다. 볼륨 변경, 정지, 탐색에는 짧은 램프를 넣는다.
 
-코덱 후보는 `mewkiz/flac`, `hajimehoshi/go-mp3`, `jfreymuth/oggvorbis`다. 품질과 라이선스는 평가하지 않았다.
+코덱은 모두 순수 Go 구현을 감싸며(`mewkiz/flac` Unlicense, `hajimehoshi/go-mp3` Apache-2.0, `jfreymuth/oggvorbis` MIT), 각 패키지가 `ggau.Source`·`Seeker`·`Sized`를 구현한다.
 
 ## 6. API
 
@@ -408,7 +411,7 @@ ui.Slider(track.Progress(), 0, 1).Step(0).OnCommit(track.SeekProgress)
 2. macOS의 에코 감소량을 다시 재고, 블루투스와 장치 변경을 확인한다.
 3. 실제 Linux 기기와 4코어급 기기에서 재고, 두 기기 간 실제 통화를 해 본다.
 4. ggui에 `ggui/audio`를 만든다.
-5. FLAC, MP3, Vorbis와 브라우저의 재생·녹음을 넣는다.
+5. 브라우저(Chrome/Safari/Firefox) 실환경에서 WebAudio 재생·녹음을 수동 확인한다.
 
 ## 부록 A. 측정
 

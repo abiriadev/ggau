@@ -16,6 +16,7 @@ const SampleRate = 48000
 var (
 	ErrNoDevice    = errors.New("audio device not found")
 	ErrPermission  = errors.New("audio permission denied")
+	ErrBlocked     = errors.New("audio blocked until user interaction")
 	ErrBusy        = errors.New("audio device in use")
 	ErrUnsupported = errors.New("audio feature not supported")
 	// ErrDeviceChanged is the OnLost cause when opening the stream again is
@@ -57,6 +58,12 @@ type Backend interface {
 	OpenInput(ctx context.Context, cfg InputConfig) (Stream, error)
 	OpenDuplex(ctx context.Context, cfg DuplexConfig) (Duplex, error)
 	Close() error
+}
+
+// DeviceLister is optionally implemented by a Backend whose device lists may be
+// incomplete until permission is granted, as in web browsers.
+type DeviceLister interface {
+	ListDevices(ctx context.Context, kind Kind) (devices []DeviceInfo, incomplete bool, err error)
 }
 
 // A stream opened without a device ID follows the default device. When that
