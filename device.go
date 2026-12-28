@@ -20,10 +20,14 @@ const (
 )
 
 func (k DeviceKind) String() string {
-	if k == Input {
+	switch k {
+	case Output:
+		return "output"
+	case Input:
 		return "input"
+	default:
+		return fmt.Sprintf("DeviceKind(%d)", k)
 	}
-	return "output"
 }
 
 // Device describes a speaker or microphone.

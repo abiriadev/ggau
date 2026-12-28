@@ -2,6 +2,7 @@ package peaks
 
 import (
 	"context"
+	"fmt"
 	"io"
 
 	"github.com/ironpark/ggau"
@@ -70,6 +71,9 @@ func fill(ctx context.Context, p *Peaks, src ggau.Source) error {
 			return err
 		}
 		n, err := src.ReadFrames(ctx, buf)
+		if n < 0 || n*f.Channels > len(buf) {
+			return fmt.Errorf("peaks: source returned %d frames", n)
+		}
 		p.append(buf[:n*f.Channels], f.Channels)
 		if err == io.EOF {
 			return p.Close()

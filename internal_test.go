@@ -219,3 +219,33 @@ func TestNothingOldAfterStop(t *testing.T) {
 	close(quit)
 	<-mixing
 }
+
+func TestEventQueueReclaimsMemory(t *testing.T) {
+	var q events
+	gate := make(chan struct{})
+	seen := make(chan struct{}, 100)
+	cancel := q.subscribe(func(Event) {
+		<-gate
+		seen <- struct{}{}
+	})
+	defer cancel()
+	q.emit(DevicesChanged{})
+	for range 80 {
+		q.emit(DevicesChanged{})
+	}
+	close(gate)
+	for range 81 {
+		<-seen
+	}
+	q.mu.Lock()
+	s := q.subs[0]
+	for s.running {
+		q.mu.Unlock()
+		runtime.Gosched()
+		q.mu.Lock()
+	}
+	if len(s.queue) != 0 || cap(s.queue) > 64 {
+		t.Fatalf("queue not reclaimed: len=%d cap=%d", len(s.queue), cap(s.queue))
+	}
+	q.mu.Unlock()
+}

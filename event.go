@@ -114,12 +114,21 @@ func (q *events) run(s *subscriber) {
 	for {
 		q.mu.Lock()
 		if len(s.queue) == 0 {
+			if cap(s.queue) > 64 {
+				s.queue = nil
+			} else {
+				s.queue = s.queue[:0]
+			}
 			s.running = false
 			q.mu.Unlock()
 			return
 		}
 		ev := s.queue[0]
+		s.queue[0] = nil
 		s.queue = s.queue[1:]
+		if len(s.queue) == 0 && cap(s.queue) <= 64 {
+			s.queue = s.queue[:0]
+		}
 		q.mu.Unlock()
 		s.handle(ev)
 	}

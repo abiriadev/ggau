@@ -31,7 +31,18 @@ const (
 )
 
 func (s EchoState) String() string {
-	return [...]string{"unknown", "unavailable", "inactive", "active"}[s]
+	switch s {
+	case EchoUnknown:
+		return "unknown"
+	case EchoUnavailable:
+		return "unavailable"
+	case EchoInactive:
+		return "inactive"
+	case EchoActive:
+		return "active"
+	default:
+		return fmt.Sprintf("EchoState(%d)", s)
+	}
 }
 
 // SessionConfig configures a call.

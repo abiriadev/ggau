@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	"github.com/ironpark/ggau"
-	"github.com/ironpark/ggau/internal/driver"
 )
 
 var (
@@ -16,7 +15,7 @@ var (
 
 	// ErrUnsupported reports a valid file in a form this package does not
 	// handle, or a seek in a stream that cannot seek.
-	ErrUnsupported = driver.ErrUnsupported
+	ErrUnsupported = ggau.ErrUnsupported
 )
 
 const (

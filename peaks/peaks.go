@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 
 	"github.com/ironpark/ggau"
-	"github.com/ironpark/ggau/internal/driver"
 )
 
 // DefaultResolution is the number of frames in the finest bucket unless
@@ -140,11 +139,11 @@ func New(cfg Config) *Peaks {
 func (p *Peaks) Start(f ggau.Format) error {
 	switch {
 	case p.closed.Load():
-		return fmt.Errorf("peaks: %w", driver.ErrClosed)
+		return fmt.Errorf("peaks: %w", ggau.ErrClosed)
 	case p.format.Load() != nil:
 		return errors.New("peaks: already started")
 	case f.Channels < 1 || f.Channels > 2 || f.SampleRate < 1:
-		return fmt.Errorf("peaks: %d channels at %d Hz: %w", f.Channels, f.SampleRate, driver.ErrUnsupported)
+		return fmt.Errorf("peaks: %d channels at %d Hz: %w", f.Channels, f.SampleRate, ggau.ErrUnsupported)
 	case p.res < 1 || p.res > maxRes:
 		return fmt.Errorf("peaks: resolution of %d frames is out of range", p.res)
 	}
@@ -157,7 +156,7 @@ func (p *Peaks) Start(f ggau.Format) error {
 func (p *Peaks) WriteBlock(b ggau.Block) error {
 	f := p.format.Load()
 	if f == nil || p.closed.Load() {
-		return fmt.Errorf("peaks: %w", driver.ErrClosed)
+		return fmt.Errorf("peaks: %w", ggau.ErrClosed)
 	}
 	if b.Gap > 0 {
 		p.silence(b.Gap, f.Channels)

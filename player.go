@@ -2,6 +2,7 @@ package ggau
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,7 +23,18 @@ const (
 )
 
 func (s PlayerState) String() string {
-	return [...]string{"paused", "playing", "ended", "closed"}[s]
+	switch s {
+	case Paused:
+		return "paused"
+	case Playing:
+		return "playing"
+	case Ended:
+		return "ended"
+	case Closed:
+		return "closed"
+	default:
+		return fmt.Sprintf("PlayerState(%d)", s)
+	}
 }
 
 // Player plays one Source. Its methods may be called from any goroutine and do

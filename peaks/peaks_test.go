@@ -424,6 +424,20 @@ func TestBuildError(t *testing.T) {
 	if j.Err() == nil {
 		t.Error("4 channels were accepted")
 	}
+	for _, n := range []int{-1, 100000} {
+		j = Build(ctx, badFramesSource{n: n}, Config{})
+		<-j.Done()
+		if j.Err() == nil {
+			t.Errorf("invalid frame count %d was accepted", n)
+		}
+	}
+}
+
+type badFramesSource struct{ n int }
+
+func (badFramesSource) Format() ggau.Format { return ggau.Format{SampleRate: 48000, Channels: 1} }
+func (s badFramesSource) ReadFrames(context.Context, []float32) (int, error) {
+	return s.n, nil
 }
 
 func (p *Peaks) memory() int {

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/ironpark/ggau"
-	"github.com/ironpark/ggau/internal/driver"
 	"github.com/ironpark/ggau/internal/mix"
 )
 
@@ -65,7 +64,7 @@ func NewSender(cfg SenderConfig, send func(Packet)) *Sender {
 // Start implements [ggau.Sink].
 func (s *Sender) Start(f ggau.Format) error {
 	if f.SampleRate < 8000 || f.SampleRate > 768000 || f.Channels < 1 || f.Channels > 2 {
-		return fmt.Errorf("voice: %d Hz with %d channels: %w", f.SampleRate, f.Channels, driver.ErrUnsupported)
+		return fmt.Errorf("voice: %d Hz with %d channels: %w", f.SampleRate, f.Channels, ggau.ErrUnsupported)
 	}
 	if s.send == nil {
 		return errors.New("voice: no function to send packets")

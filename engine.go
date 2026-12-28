@@ -2,6 +2,7 @@ package ggau
 
 import (
 	"context"
+	"io"
 	"sync"
 	"time"
 
@@ -43,7 +44,7 @@ type Engine struct {
 	mu     sync.Mutex
 	linked map[*link]struct{}
 	closed bool
-	owned  map[interface{ Close() error }]struct{} // recorders and sessions
+	owned  map[io.Closer]struct{} // recorders and sessions
 }
 
 func init() {
@@ -71,7 +72,7 @@ func newEngine(c Config, open func() (driver.Backend, error)) *Engine {
 	e := &Engine{
 		cfg: c, open: open,
 		linked: map[*link]struct{}{},
-		owned:  map[interface{ Close() error }]struct{}{},
+		owned:  map[io.Closer]struct{}{},
 	}
 	e.devs.eng, e.devs.wake = e, make(chan struct{}, 1)
 	e.ctx, e.cancel = context.WithCancel(context.Background())
@@ -165,6 +166,9 @@ func (e *Engine) enter() bool {
 // While the engine is waiting to try a device again, clips are dropped too, for
 // the reason given in the last StreamError.
 func (e *Engine) Play(c *Clip, opts ...PlayerOption) {
+	if c == nil {
+		return
+	}
 	p := newShot(e.out.mixer, c, opts)
 	p.state = Playing
 	p.edit(func(c *control) { c.playing = true })
@@ -217,7 +221,7 @@ func (e *Engine) links(fn func(*link)) {
 }
 
 // own remembers something to close with the engine.
-func (e *Engine) own(c interface{ Close() error }) error {
+func (e *Engine) own(c io.Closer) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -227,7 +231,7 @@ func (e *Engine) own(c interface{ Close() error }) error {
 	return nil
 }
 
-func (e *Engine) disown(c interface{ Close() error }) {
+func (e *Engine) disown(c io.Closer) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.owned, c)

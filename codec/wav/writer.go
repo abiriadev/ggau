@@ -7,7 +7,6 @@ import (
 	"math"
 
 	"github.com/ironpark/ggau"
-	"github.com/ironpark/ggau/internal/driver"
 )
 
 // Encoding is how a Writer stores samples.
@@ -105,7 +104,7 @@ func (e *Writer) block() int { return e.format.Channels * e.enc.bytes() }
 // outside [-1, 1] are clipped unless the encoding is Float32.
 func (e *Writer) WriteBlock(b ggau.Block) error {
 	if e.state != open {
-		return fmt.Errorf("wav: %w", driver.ErrClosed)
+		return fmt.Errorf("wav: %w", ggau.ErrClosed)
 	}
 	if e.err != nil {
 		return e.err

@@ -653,3 +653,23 @@ func TestEndedPlayersHoldNothing(t *testing.T) {
 	}
 	t.Fatal(runtime.NumGoroutine()-before, "goroutines more")
 }
+
+func TestPlayNilAndEnumStrings(t *testing.T) {
+	w := ggautest.NewWorld()
+	eng := w.Engine(ggau.Config{})
+	defer eng.Close()
+	eng.Play(nil)
+	w.AdvanceFrames(480)
+	if w.Speaker("").Running() {
+		t.Fatal("nil clip started output")
+	}
+	if s := ggau.PlayerState(99).String(); s == "" {
+		t.Fatal("empty PlayerState string")
+	}
+	if s := ggau.EchoState(99).String(); s == "" {
+		t.Fatal("empty EchoState string")
+	}
+	if s := ggau.DeviceKind(99).String(); s != "DeviceKind(99)" {
+		t.Fatalf("unexpected DeviceKind string %q", s)
+	}
+}
