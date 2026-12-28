@@ -108,6 +108,7 @@ func table(b []byte, size int) []byte {
 }
 
 func readMP4(in *input) (*mp4, error) {
+	base := in.at // the file may start later in what is read
 	size, err := in.size()
 	if err != nil {
 		return nil, err
@@ -138,7 +139,7 @@ func readMP4(in *input) (*mp4, error) {
 		if f.config, err = aac.ParseConfig(asc); err != nil {
 			return nil, err
 		}
-		if err := f.readTables(stbl, size); err != nil {
+		if err := f.readTables(stbl, base, size); err != nil {
 			return nil, err
 		}
 		if len(f.sizes) == 0 {
@@ -306,8 +307,8 @@ func chunks(stbl []byte) iter.Seq[chunk] {
 	}
 }
 
-// readTables finds where each unit is.
-func (f *mp4) readTables(stbl []byte, end int64) error {
+// readTables finds where each unit is. The file is from base to end.
+func (f *mp4) readTables(stbl []byte, base, end int64) error {
 	stsz := find(stbl, "stsz")
 	if len(stsz) < 12 {
 		if find(stbl, "stz2") != nil {
@@ -320,7 +321,7 @@ func (f *mp4) readTables(stbl []byte, end int64) error {
 	if same == 0 {
 		count = min(count, int64(len(each)/4))
 	} else {
-		count = min(count, end/int64(same))
+		count = min(count, (end-base)/int64(same))
 	}
 	// Take no memory for units that are in no chunk.
 	var inChunks int64
@@ -334,6 +335,7 @@ func (f *mp4) readTables(stbl []byte, end int64) error {
 	}
 	f.offsets, f.sizes = make([]int64, 0, count), make([]uint32, 0, count)
 	for c := range chunks(stbl) {
+		c.at += base
 		for range c.units {
 			n := int64(len(f.sizes))
 			if n == count {

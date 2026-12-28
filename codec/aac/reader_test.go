@@ -335,6 +335,43 @@ func TestDamagedFormat(t *testing.T) {
 	}
 }
 
+// An MP4 file may be written in other ways.
+func TestMP4Forms(t *testing.T) {
+	want := readAll(t, open(t, bytes.NewReader(stereoFilm(t).bytes())), 4096)
+	if stream := readAll(t, open(t, bytes.NewReader(load(t, "stereo.aac"))), 4096); apart(want, stream) != 0 {
+		t.Fatal("not the same as the ADTS stream")
+	}
+	for name, tc := range map[string]struct {
+		change func(*film)
+		from   int // the first frame that is played
+	}{
+		"co64":        {func(f *film) { f.wide = true }, 0},
+		"QuickTime 1": {func(f *film) { f.version = 1 }, 0},
+		"QuickTime 2": {func(f *film) { f.version = 2 }, 0},
+		"a long edit": {func(f *film) { f.elst = slices.Concat([]byte{1, 0, 0, 0}, u32(1), u64(0), u64(1024), u32(1<<16)) }, 1024},
+	} {
+		f := stereoFilm(t)
+		tc.change(&f)
+		if got := readAll(t, open(t, bytes.NewReader(f.bytes())), 4096); apart(got, want[2*tc.from:]) != 0 {
+			t.Errorf("%s: %d frames, want %d", name, len(got)/2, len(want)/2-tc.from)
+		}
+	}
+	// It starts where the reader is.
+	const before = 5000
+	in := bytes.NewReader(slices.Concat(make([]byte, before), stereoFilm(t).bytes()))
+	in.Seek(before, io.SeekStart)
+	r := open(t, in)
+	if got := readAll(t, r, 4096); apart(got, want) != 0 {
+		t.Errorf("from the middle of a reader: %d frames, want %d", len(got)/2, len(want)/2)
+	}
+	if err := r.SeekFrame(context.Background(), 30000); err != nil {
+		t.Fatal(err)
+	}
+	if apart(readAll(t, r, 4096), want[2*30000:]) != 0 {
+		t.Error("from the middle of a reader: a seek is off")
+	}
+}
+
 // memory is how much is allocated by a call.
 func memory(f func()) uint64 {
 	var a, b runtime.MemStats
@@ -505,6 +542,7 @@ func TestErrors(t *testing.T) {
 		"many same units": {bytes.NewReader(change(t, data, "stsz", 4, slices.Concat(u32(1), u32(math.MaxUint32))...)), aac.ErrInvalid},
 		"fragments":       {bytes.NewReader(film{config: []byte{0x12, 0x10}, rate: 44100, unit: 1024, mvex: true}.bytes()), aac.ErrUnsupported},
 		"more fragments":  {bytes.NewReader(fragmented.bytes()), aac.ErrUnsupported},
+		"compact sizes":   {bytes.NewReader(change(t, change(t, data, "stsz", -4, []byte("stz2")...), "stsc", 0, 0)), aac.ErrUnsupported},
 		"a rate too low":  {bytes.NewReader(film{config: explicitRate(500), rate: 500, unit: 1024, units: [][]byte{quiet(false)}}.bytes()), aac.ErrUnsupported},
 	} {
 		start := time.Now()
