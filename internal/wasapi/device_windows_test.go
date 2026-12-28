@@ -180,6 +180,7 @@ func noLeak(t *testing.T, f func()) {
 // silentOutput counts the frames rendered and tells reached at every goal.
 type silentOutput struct {
 	frames  atomic.Int64
+	most    atomic.Int64 // frames asked for at once, but for the first time
 	goal    int64
 	reached chan struct{}
 	after   func()
@@ -193,6 +194,9 @@ func (o *silentOutput) render(channels int) driver.RenderFunc {
 	return func(dst []float32) {
 		clear(dst)
 		n := int64(len(dst) / channels)
+		if o.frames.Load() > 0 && n > o.most.Load() {
+			o.most.Store(n)
+		}
 		if total := o.frames.Add(n); total >= o.goal && total-n < o.goal {
 			o.reached <- struct{}{}
 		}
@@ -296,15 +300,19 @@ const noSuchID = "{0.0.0.00000000}.{00000000-0000-0000-0000-000000000000}"
 func TestOutput(t *testing.T) {
 	b := needDevice(t)
 	outputs := needOutput(t, b)
-	for _, c := range []struct {
+	type output struct {
 		name, id string
 		channels int
 		buffer   time.Duration
-	}{
+	}
+	tests := []output{
 		{"default stereo 100ms", "", 2, 100 * time.Millisecond},
 		{"default mono 50ms", "", 1, 50 * time.Millisecond},
-		{"by id", outputs[0].ID, 2, 100 * time.Millisecond},
-	} {
+	}
+	for _, d := range outputs {
+		tests = append(tests, output{d.Name, d.ID, 2, 100 * time.Millisecond})
+	}
+	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {
 			out := newSilent(c.buffer + time.Second)
 			s, err := b.OpenOutput(context.Background(), driver.OutputConfig{
@@ -325,6 +333,12 @@ func TestOutput(t *testing.T) {
 			r := b.unitOf(s).out
 			t.Logf("granted %d frames, keeping %d; a second took %v; latency %v (clock %v, padding %d, hardware %v)",
 				r.client.frames, r.target, took, d, r.play.freq != 0, r.play.padding, time.Duration(r.play.hardware)*tick)
+			// Asking for the whole queue means that it had run dry. That is audible.
+			left := int64(r.target) - out.most.Load()
+			t.Logf("least left in the queue: %v", time.Duration(left)*time.Second/driver.SampleRate)
+			if left <= 0 {
+				t.Error("the output ran dry")
+			}
 			if took < 900*time.Millisecond || took > 1300*time.Millisecond {
 				t.Errorf("a second of audio took %v", took)
 			}
