@@ -415,6 +415,8 @@ func TestFailedSeek(t *testing.T) {
 
 func TestErrors(t *testing.T) {
 	data := load(t, "stereo.m4a")
+	fragmented := stereoFilm(t)
+	fragmented.mvex = true
 	for name, tc := range map[string]struct {
 		r    io.Reader
 		want error
@@ -432,6 +434,8 @@ func TestErrors(t *testing.T) {
 		"no units":        {bytes.NewReader(change(t, data, "stsz", 8, u32(0)...)), aac.ErrInvalid},
 		"no chunks":       {bytes.NewReader(change(t, data, "stco", -4, []byte("free")...)), aac.ErrInvalid},
 		"many same units": {bytes.NewReader(change(t, data, "stsz", 4, slices.Concat(u32(1), u32(math.MaxUint32))...)), aac.ErrInvalid},
+		"fragments":       {bytes.NewReader(film{config: []byte{0x12, 0x10}, rate: 44100, unit: 1024, mvex: true}.bytes()), aac.ErrUnsupported},
+		"more fragments":  {bytes.NewReader(fragmented.bytes()), aac.ErrUnsupported},
 		"a rate too low":  {bytes.NewReader(film{config: explicitRate(500), rate: 500, unit: 1024, units: [][]byte{quiet(false)}}.bytes()), aac.ErrUnsupported},
 	} {
 		start := time.Now()

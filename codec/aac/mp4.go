@@ -111,6 +111,10 @@ func readMP4(in *input) (*mp4, error) {
 	if err != nil {
 		return nil, err
 	}
+	if find(movie, "mvex") != nil {
+		// What is in the index, if anything, is only the first part.
+		return nil, unsupported("a fragmented MP4 file")
+	}
 	f := &mp4{in: in}
 	other := "" // the kind of audio there is instead
 	for x := range boxes(movie) {
@@ -133,9 +137,6 @@ func readMP4(in *input) (*mp4, error) {
 			return nil, err
 		}
 		if len(f.sizes) == 0 {
-			if find(movie, "mvex") != nil {
-				return nil, unsupported("a fragmented MP4 file")
-			}
 			return nil, invalid("an empty track")
 		}
 		f.readTimes(movie, x.body)
