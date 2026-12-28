@@ -78,8 +78,11 @@ func TestReader(t *testing.T) {
 		frames int
 		hz     []float64 // tones it has, if that is known
 		delay  int       // before them
+		seek   float64   // how far off it may be after a seek
 	}{
-		{"stereo.aac", load(t, "stereo.aac"), ggau.Format{SampleRate: 44100, Channels: 2}, 55296, []float64{440, 660}, 1024},
+		{"stereo.aac", load(t, "stereo.aac"), ggau.Format{SampleRate: 44100, Channels: 2}, 55296, []float64{440, 660}, 1024, 0},
+		{"he.aac", repeat(load(t, "he.aac"), 12), ggau.Format{SampleRate: 44100, Channels: 2}, 12 * 18432, nil, 0, 0.03},
+		{"hev2.aac", repeat(load(t, "hev2.aac"), 12), ggau.Format{SampleRate: 44100, Channels: 2}, 12 * 20480, nil, 0, 0.03},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := open(t, bytes.NewReader(tc.data))
@@ -130,7 +133,7 @@ func TestReader(t *testing.T) {
 				if err := r.SeekFrame(context.Background(), int64(to)); err != nil {
 					t.Fatal(err)
 				}
-				if d := apart(readAll(t, r, 1000), full[min(to, tc.frames)*ch:]); d != 0 {
+				if d := apart(readAll(t, r, 1000), full[min(to, tc.frames)*ch:]); d > tc.seek {
 					t.Errorf("%v off after a seek to %d", d, to)
 				}
 			}
@@ -306,7 +309,7 @@ func TestPlays(t *testing.T) {
 // Whatever a file holds, reading it ends, samples are finite, and it is as
 // long as it says.
 func TestHomunAACTamper(t *testing.T) {
-	names := []string{"stereo.aac"}
+	names := []string{"stereo.aac", "he.aac", "hev2.aac"}
 	files := make([][]byte, len(names))
 	for i, name := range names {
 		files[i] = load(t, name)
@@ -356,7 +359,7 @@ func TestHomunAACTamper(t *testing.T) {
 }
 
 func BenchmarkReader(b *testing.B) {
-	for _, name := range []string{"stereo.aac"} {
+	for _, name := range []string{"stereo.aac", "he.aac"} {
 		b.Run(name, func(b *testing.B) {
 			data := load(b, name)
 			for b.Loop() {
