@@ -84,6 +84,7 @@ func TestReader(t *testing.T) {
 		{"stereo.m4a", load(t, "stereo.m4a"), ggau.Format{SampleRate: 44100, Channels: 2}, 54243, []float64{440, 660}, 0, 0},
 		{"stereo.aac", load(t, "stereo.aac"), ggau.Format{SampleRate: 44100, Channels: 2}, 55296, []float64{440, 660}, 1024, 0},
 		{"mono.m4a", load(t, "mono.m4a"), ggau.Format{SampleRate: 48000, Channels: 1}, 52800, []float64{220}, 0, 0},
+		{"surround.m4a", load(t, "surround.m4a"), ggau.Format{SampleRate: 48000, Channels: 2}, 24000, nil, 0, 0},
 		{"he.aac", repeat(load(t, "he.aac"), 12), ggau.Format{SampleRate: 44100, Channels: 2}, 12 * 18432, nil, 0, 0.03},
 		{"hev2.aac", repeat(load(t, "hev2.aac"), 12), ggau.Format{SampleRate: 44100, Channels: 2}, 12 * 20480, nil, 0, 0.03},
 	} {
@@ -141,6 +142,31 @@ func TestReader(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Each channel has a tone of its own.
+func TestSurround(t *testing.T) {
+	x := readAll(t, open(t, bytes.NewReader(load(t, "surround.m4a"))), 4096)
+	x = x[2*4800 : 2*19200]
+	level := func(side int, hz float64) float64 {
+		var re, im float64
+		for i := side; i < len(x); i += 2 {
+			a := 2 * math.Pi * hz * float64(i/2) / 48000
+			re += float64(x[i]) * math.Cos(a)
+			im += float64(x[i]) * math.Sin(a)
+		}
+		return math.Hypot(re, im) * 2 / float64(len(x)/2) / 0.3
+	}
+	const mid, sum = math.Sqrt2 / 2, 1 + 2*math.Sqrt2/2 + 0.5 + 0.8660254
+	for hz, want := range map[float64][2]float64{
+		300: {1, 0}, 400: {0, 1}, 500: {mid, mid}, 50: {mid, mid}, 600: {0.866, 0.5}, 700: {0.5, 0.866},
+	} {
+		for side, w := range want {
+			if got := level(side, hz) * sum / 2; math.Abs(got-w) > 0.02 {
+				t.Errorf("%v Hz on side %d: %.3f, want %.3f", hz, side, got, w)
+			}
+		}
 	}
 }
 
@@ -432,7 +458,7 @@ func TestPlays(t *testing.T) {
 // Whatever a file holds, reading it ends, samples are finite, and it is as
 // long as it says.
 func TestHomunAACTamper(t *testing.T) {
-	names := []string{"stereo.m4a", "mono.m4a", "stereo.aac", "he.aac", "hev2.aac"}
+	names := []string{"stereo.m4a", "mono.m4a", "surround.m4a", "stereo.aac", "he.aac", "hev2.aac"}
 	files := make([][]byte, len(names))
 	for i, name := range names {
 		files[i] = load(t, name)
