@@ -163,16 +163,20 @@ func readMovie(in *input, size int64) ([]byte, error) {
 	for range maxBoxes {
 		var head [16]byte
 		start := in.at
-		if err := in.read(head[:8]); err != nil {
+		if err := in.read(head[:8]); ended(err) {
 			break
+		} else if err != nil {
+			return nil, err
 		}
 		n := uint64(binary.BigEndian.Uint32(head[:]))
 		switch n {
 		case 0:
 			n = uint64(size - start)
 		case 1:
-			if err := in.read(head[8:]); err != nil {
+			if err := in.read(head[8:]); ended(err) {
 				return nil, invalid("cut off")
+			} else if err != nil {
+				return nil, err
 			}
 			n = binary.BigEndian.Uint64(head[8:])
 		}
@@ -536,7 +540,7 @@ func (f *mp4) next(ctx context.Context) ([]byte, error) {
 	}
 	b := f.unit[:size]
 	err := f.in.read(b)
-	if err == io.EOF || err == io.ErrUnexpectedEOF {
+	if ended(err) {
 		f.at++
 		return nil, nil // it points past the end
 	}
