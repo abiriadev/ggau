@@ -242,6 +242,8 @@ const (
 	// searchSpan is how far to look for the start of a frame. The largest
 	// frames of two channels are shorter.
 	searchSpan = 1 << 20
+	// maxHeader is the size of the longest header of a frame.
+	maxHeader = 16
 )
 
 // search finds a FLAC frame shortly before the target or with it, by halving
@@ -250,15 +252,17 @@ const (
 func (d *Reader) search(ctx context.Context, target int64) (pt seekPoint, ok bool, err error) {
 	end, err := d.rs.Seek(0, io.SeekEnd)
 	if err != nil {
-		return pt, false, err
+		return pt, false, nil // the index does without the end
 	}
 	if _, err := d.rs.Seek(d.dataStart, io.SeekStart); err != nil {
 		return pt, false, err
 	}
-	var like [4]byte
-	if _, err := io.ReadFull(d.rs, like[:]); err != nil {
+	d.br.Reset(d.rs)
+	b, _ := d.br.Peek(maxHeader)
+	if !d.countsFromZero(b) {
 		return pt, false, nil
 	}
+	like := [4]byte(b)
 	pt = seekPoint{offset: d.dataStart}
 	lo, hi := d.dataStart, end // hi is where the target is known to be before
 	top := d.frames
@@ -267,7 +271,7 @@ func (d *Reader) search(ctx context.Context, target int64) (pt seekPoint, ok boo
 			return pt, false, err
 		}
 		mid := lo + (hi-lo)/2
-		next, found, err := d.frameAfter(like, mid, hi, pt.sample, top)
+		next, found, err := d.frameAfter(ctx, like, mid, hi, pt.sample, top)
 		if err != nil {
 			return pt, false, err
 		}
@@ -300,17 +304,50 @@ func (d *Reader) search(ctx context.Context, target int64) (pt seekPoint, ok boo
 	return pt, ok && sample == pt.sample, nil
 }
 
+// countsFromZero reports whether the numbers of the FLAC frames tell where in
+// the file they are, given the header of the first. They do not if the file was
+// cut out of a longer one, or if its own header has another block size.
+func (d *Reader) countsFromZero(first []byte) bool {
+	h, ok := parseHeader(first)
+	if !ok {
+		return false
+	}
+	if n, ok := d.sampleOf(h); !ok || n != 0 {
+		return false
+	}
+	// Only the last frame may be shorter.
+	return !h.HasFixedBlockSize || int64(h.BlockSize) == d.fixed || int64(h.BlockSize) == d.frames
+}
+
+// parseHeader reads the header of a FLAC frame that b starts with.
+func parseHeader(b []byte) (h *frame.Header, ok bool) {
+	var fr *frame.Frame
+	err := safeCall(func() error {
+		var e error
+		fr, e = frame.New(bytes.NewReader(b))
+		return e
+	})
+	if err != nil || fr == nil {
+		return nil, false
+	}
+	return &fr.Header, true
+}
+
 // frameAfter finds the first FLAC frame that starts in [from, to) and has a
 // sample number in (after, before). like is how the first frame starts.
-func (d *Reader) frameAfter(like [4]byte, from, to, after, before int64) (pt seekPoint, found bool, err error) {
+func (d *Reader) frameAfter(ctx context.Context, like [4]byte, from, to, after, before int64) (pt seekPoint, found bool, err error) {
 	if _, err := d.rs.Seek(from, io.SeekStart); err != nil {
 		return pt, false, err
 	}
 	d.br.Reset(d.rs)
 	to = min(to, from+searchSpan)
 	for off := from; off < to; off++ {
-		// The longest header has 16 bytes.
-		b, err := d.br.Peek(16)
+		if (off-from)%4096 == 0 {
+			if err := ctx.Err(); err != nil {
+				return pt, false, err
+			}
+		}
+		b, err := d.br.Peek(maxHeader)
 		if len(b) < 2 {
 			if err == io.EOF {
 				err = nil
@@ -320,15 +357,9 @@ func (d *Reader) frameAfter(like [4]byte, from, to, after, before int64) (pt see
 		// All frames have the sync code, the kind of block size, the sample
 		// rate and the sample size in common.
 		if len(b) >= 4 && b[0] == like[0] && b[1] == like[1] && b[2]&0x0f == like[2]&0x0f && b[3]&0x0f == like[3]&0x0f {
-			var fr *frame.Frame
-			perr := safeCall(func() error {
-				var e error
-				fr, e = frame.New(bytes.NewReader(b))
-				return e
-			})
-			if perr == nil && fr != nil && fr.Channels.Count() == d.format.Channels {
-				if s, ok := d.sampleOf(&fr.Header); ok && s > after && s < before {
-					return seekPoint{sample: s, offset: off, frames: int(fr.BlockSize)}, true, nil
+			if h, ok := parseHeader(b); ok && h.Channels.Count() == d.format.Channels {
+				if s, ok := d.sampleOf(h); ok && s > after && s < before {
+					return seekPoint{sample: s, offset: off, frames: int(h.BlockSize)}, true, nil
 				}
 			}
 		}
