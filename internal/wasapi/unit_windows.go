@@ -263,7 +263,7 @@ func (o *renderer) open(e *iEnumerator, event windows.Handle) error {
 	defer release(&d)
 	o.client, err = openClient(d, clientConfig{channels: o.channels, category: o.category, length: o.length})
 	if err != nil {
-		return err
+		return outputError(err)
 	}
 	if err := o.client.setEvent(event); err != nil {
 		return err

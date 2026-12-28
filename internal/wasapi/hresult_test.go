@@ -21,6 +21,7 @@ func TestCheck(t *testing.T) {
 		want error
 	}{
 		{eAccessDenied, driver.ErrPermission},
+		{eNotConnected, driver.ErrDeviceChanged},
 		{eNotFound, driver.ErrNoDevice},
 		{eInvalidated, driver.ErrDeviceChanged},
 		{eResources, driver.ErrDeviceChanged},
@@ -96,5 +97,18 @@ func TestEchoState(t *testing.T) {
 		if got, settable := echoState(c.list); got != c.want || settable != c.settable {
 			t.Errorf("echoState(%v) = %v, %v", c.list, got, settable)
 		}
+	}
+}
+
+func TestOutputError(t *testing.T) {
+	err := outputError(check("op", uintptr(eAccessDenied)))
+	if !errors.Is(err, driver.ErrDeviceChanged) || errors.Is(err, driver.ErrPermission) {
+		t.Error(err)
+	}
+	if other := check("op", uintptr(eInUse)); outputError(other) != other {
+		t.Error("changed another error")
+	}
+	if outputError(nil) != nil {
+		t.Error("made an error")
 	}
 }

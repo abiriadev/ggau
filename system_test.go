@@ -17,6 +17,9 @@ func TestSystemOutput(t *testing.T) {
 	defer eng.Close()
 	ds, err := eng.Devices(ctx, ggau.Output)
 	t.Log(len(ds), "outputs", err)
+	if len(ds) == 0 {
+		t.Skip("there is no output device")
+	}
 	p := eng.NewPlayer(clip(t, make([]float32, 2*rate), mono).Source())
 	defer p.Close()
 	for range 2 {

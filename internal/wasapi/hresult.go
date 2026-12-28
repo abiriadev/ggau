@@ -22,6 +22,7 @@ const (
 	eNotFound       hresult = 0x80070490 // HRESULT_FROM_WIN32(ERROR_NOT_FOUND)
 	eServerUnavail  hresult = 0x800706ba // HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE)
 	eCallFailed     hresult = 0x800706be // HRESULT_FROM_WIN32(RPC_S_CALL_FAILED)
+	eNotConnected   hresult = 0x800708ca // HRESULT_FROM_WIN32(ERROR_NOT_CONNECTED), as a Remote Desktop session ends
 	eClassNotReg    hresult = 0x80040154 // REGDB_E_CLASSNOTREG
 	eDisconnected   hresult = 0x80010108 // RPC_E_DISCONNECTED
 	eWrongEndpoint  hresult = 0x88890003 // AUDCLNT_E_WRONG_ENDPOINT_TYPE
@@ -44,6 +45,7 @@ var hresultNames = map[hresult]string{
 	eNotFound:       "E_NOTFOUND",
 	eServerUnavail:  "RPC_S_SERVER_UNAVAILABLE",
 	eCallFailed:     "RPC_S_CALL_FAILED",
+	eNotConnected:   "ERROR_NOT_CONNECTED",
 	eClassNotReg:    "REGDB_E_CLASSNOTREG",
 	eDisconnected:   "RPC_E_DISCONNECTED",
 	eWrongEndpoint:  "AUDCLNT_E_WRONG_ENDPOINT_TYPE",
@@ -77,7 +79,7 @@ func (h hresult) kind() error {
 		return driver.ErrPermission
 	case eNotFound, eWrongEndpoint:
 		return driver.ErrNoDevice
-	case eInvalidated, eResources, eCreateFailed, eNotRunning, eDisconnected, eServerUnavail, eCallFailed:
+	case eInvalidated, eResources, eCreateFailed, eNotRunning, eDisconnected, eServerUnavail, eCallFailed, eNotConnected:
 		// Also what a removed device gives; see lostError.
 		return driver.ErrDeviceChanged
 	case eInUse:
@@ -107,6 +109,16 @@ func hasHRESULT(err error, want hresult) bool {
 func deviceGone(err error) bool {
 	var h hresult
 	return errors.As(err, &h) && h.kind() == driver.ErrDeviceChanged
+}
+
+// outputError is what to report when an output cannot be opened. Nothing
+// forbids playing, so a denial passes: Windows 11 gives it for a moment when a
+// Remote Desktop session ends.
+func outputError(err error) error {
+	if !hasHRESULT(err, eAccessDenied) {
+		return err
+	}
+	return fmt.Errorf("%w: %v", driver.ErrDeviceChanged, err)
 }
 
 // lostError is what to report for err. The OS gives the same errors for a

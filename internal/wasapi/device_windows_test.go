@@ -158,18 +158,21 @@ func countSinks() int {
 // threads, and then checks that repeating it leaves nothing behind.
 func noLeak(t *testing.T, f func()) {
 	t.Helper()
-	for range 3 {
+	// The runtime and COM open handles of their own for a while: seen were 16
+	// more in the first 20 rounds, and none after 180.
+	const warm, rounds = 10, 20
+	for range warm {
 		f()
 	}
 	objects := countSinks()
 	goroutines, handles := settle(0), processHandles()
-	for range 20 {
+	for range rounds {
 		f()
 	}
 	g, h, o := settle(goroutines), processHandles(), countSinks()
-	t.Logf("20 times: goroutines %d to %d, handles %d to %d, notification clients %d to %d",
-		goroutines, g, handles, h, objects, o)
-	if g > goroutines || h > handles+10 || o > objects {
+	t.Logf("%d times: goroutines %d to %d, handles %d to %d, notification clients %d to %d",
+		rounds, goroutines, g, handles, h, objects, o)
+	if g > goroutines || h >= handles+rounds || o > objects {
 		t.Error("goroutines, handles or objects leak")
 	}
 }
