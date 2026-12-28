@@ -16,7 +16,7 @@ import (
 // All of that happens in one goroutine.
 type link struct {
 	eng    *Engine
-	origin any
+	origin Origin
 	hooks
 
 	ctx    context.Context
@@ -87,7 +87,7 @@ type opened struct {
 	err error
 }
 
-func newLink(e *Engine, origin any, uses []use, h hooks) *link {
+func newLink(e *Engine, origin Origin, uses []use, h hooks) *link {
 	l := &link{
 		eng: e, origin: origin, uses: uses, hooks: h,
 		wake: make(chan struct{}, 1), done: make(chan struct{}), result: make(chan opened),

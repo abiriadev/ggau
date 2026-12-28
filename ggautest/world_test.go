@@ -68,11 +68,11 @@ func TestDevicesComeAndGo(t *testing.T) {
 	eng := w.Engine(ggau.Config{})
 	defer eng.Close()
 	defaultOutput := func() (id string) {
-		ds, err := eng.Devices(context.Background(), ggau.Output)
+		list, err := eng.Devices(context.Background(), ggau.Output)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, d := range ds {
+		for _, d := range list.Devices {
 			if d.Default {
 				id += d.ID
 			}

@@ -16,9 +16,9 @@ func TestSystemOutput(t *testing.T) {
 	eng := ggau.New(ggau.Config{})
 	eng.Subscribe(func(e ggau.Event) { t.Logf("event %T %+v", e, e) })
 	defer eng.Close()
-	ds, err := eng.Devices(ctx, ggau.Output)
-	t.Log(len(ds), "outputs", err)
-	if len(ds) == 0 {
+	list, err := eng.Devices(ctx, ggau.Output)
+	t.Log(len(list.Devices), "outputs", err)
+	if len(list.Devices) == 0 {
 		t.Skip("there is no output device")
 	}
 	p := eng.NewPlayer(clip(t, make([]float32, 2*rate), mono).Source())

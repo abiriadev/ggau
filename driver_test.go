@@ -154,7 +154,7 @@ func TestNewDeviceUnannounced(t *testing.T) {
 			w.Advance(100 * ms)
 			usb := w.AddSpeaker("usb")
 			if list {
-				if ds, err := eng.Devices(ctx, ggau.Output); err != nil || len(ds) != 2 {
+				if ds, err := eng.Devices(ctx, ggau.Output); err != nil || len(ds.Devices) != 2 {
 					t.Fatal(ds, err)
 				}
 				if e := <-log; e != (ggau.DevicesChanged{}) {

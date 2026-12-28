@@ -40,12 +40,30 @@ type Device struct {
 	Default bool
 }
 
+// DeviceList is a snapshot of devices of one kind.
+type DeviceList struct {
+	Devices []Device
+	// Incomplete is true when the platform withholds device details or entries
+	// until permission is granted, as in web browsers.
+	Incomplete bool
+}
+
+// Default returns the default device in the list, if any.
+func (l DeviceList) Default() (Device, bool) {
+	for _, d := range l.Devices {
+		if d.Default {
+			return d, true
+		}
+	}
+	return Device{}, false
+}
+
 // Devices lists the devices of one kind. It never asks for permission. On
 // systems that do not tell when devices change, calling it is also how
 // DevicesChanged comes about.
-func (e *Engine) Devices(ctx context.Context, kind DeviceKind) ([]Device, error) {
+func (e *Engine) Devices(ctx context.Context, kind DeviceKind) (DeviceList, error) {
 	if !e.enter() {
-		return nil, ErrClosed
+		return DeviceList{}, ErrClosed
 	}
 	e.devs.start()
 	type answer struct {
@@ -72,13 +90,13 @@ func (e *Engine) Devices(ctx context.Context, kind DeviceKind) ([]Device, error)
 		a.err = ErrClosed
 	}
 	if a.err != nil {
-		return nil, fmt.Errorf("list audio devices: %w", a.err)
+		return DeviceList{}, fmt.Errorf("list audio devices: %w", a.err)
 	}
 	ds := make([]Device, len(a.infos))
 	for i, d := range a.infos {
 		ds[i] = Device{ID: d.ID, Name: d.Name, Kind: DeviceKind(d.Kind), Default: d.Default}
 	}
-	return ds, nil
+	return DeviceList{Devices: ds}, nil
 }
 
 // devices follows the system's device lists, for the app and to try again when
@@ -190,8 +208,8 @@ func (d *devices) missing(uses []use) string {
 	ctx, cancel := context.WithTimeout(d.eng.ctx, 500*time.Millisecond)
 	defer cancel()
 	for _, u := range uses {
-		ds, err := d.eng.Devices(ctx, DeviceKind(u.kind))
-		if err == nil && !slices.ContainsFunc(ds, func(i Device) bool { return i.ID == u.id }) {
+		list, err := d.eng.Devices(ctx, DeviceKind(u.kind))
+		if err == nil && !slices.ContainsFunc(list.Devices, func(i Device) bool { return i.ID == u.id }) {
 			return u.id
 		}
 	}

@@ -19,9 +19,13 @@ func TestDevices(t *testing.T) {
 	log := newEventLog()
 	eng := log.of(w.Engine(ggau.Config{}))
 	defer eng.Close()
-	ds, err := eng.Devices(context.Background(), ggau.Input)
+	list, err := eng.Devices(context.Background(), ggau.Input)
+	ds := list.Devices
 	if err != nil || len(ds) != 2 || !ds[0].Default || ds[1].Default || ds[1].ID != "usb" || ds[1].Kind != ggau.Input {
-		t.Fatal(ds, err)
+		t.Fatal(list, err)
+	}
+	if def, ok := list.Default(); !ok || def.ID != ds[0].ID {
+		t.Fatal(def, ok)
 	}
 	w.SetDefault("usb")
 	if e, ok := (<-log).(ggau.DevicesChanged); !ok {
@@ -61,11 +65,11 @@ func TestPlaybackMoves(t *testing.T) {
 			same(t, "before", w.Speaker("speaker").Take(), double(in[:1000]))
 			c.move(w)
 			if c.event {
-				if e := want[ggau.StreamError](t, log); !e.Retrying || e.Origin != any(eng) {
+				if e := want[ggau.StreamError](t, log); !e.Retrying || e.Origin != eng {
 					t.Fatalf("%+v", e)
 				}
 			}
-			if e := want[ggau.StreamReopened](t, log); e.Origin != any(eng) {
+			if e := want[ggau.StreamReopened](t, log); e.Origin != eng {
 				t.Fatalf("%+v", e)
 			}
 			if !w.Speaker(c.to).Running() {
@@ -373,4 +377,62 @@ func TestSubscribe(t *testing.T) {
 		eng.Subscribe(func(ggau.Event) { t.Error("event after Close") })()
 		close(hold)
 	})
+}
+
+func TestOnEvent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := ggautest.NewWorld()
+		w.AddSpeaker("usb")
+		eng := w.AsyncEngine(ggau.Config{Output: "usb"})
+		defer eng.Close()
+
+		var lost []ggau.DeviceLost
+		cancelLost := ggau.On(eng, func(e ggau.DeviceLost) { lost = append(lost, e) })
+		defer cancelLost()
+
+		var changes int
+		cancelChanges := ggau.On(eng, func(ggau.DevicesChanged) { changes++ })
+		defer cancelChanges()
+
+		// Nil handlers must be safe no-ops.
+		ggau.On[ggau.DevicesChanged](eng, nil)()
+		eng.Subscribe(nil)()
+
+		p := eng.NewPlayer(endless(0.2))
+		p.Play()
+		w.Run(50 * ms)
+		w.AddSpeaker("extra")
+		w.Run(50 * ms)
+		synctest.Wait()
+		if len(lost) != 0 || changes == 0 {
+			t.Fatalf("lost=%d changes=%d", len(lost), changes)
+		}
+
+		w.Remove("usb")
+		w.Run(50 * ms)
+		synctest.Wait()
+		if len(lost) != 1 || lost[0].Device != "usb" || lost[0].Origin != eng {
+			t.Fatalf("unexpected lost: %+v", lost)
+		}
+	})
+}
+
+func TestFormatHelpers(t *testing.T) {
+	f := ggau.Format{SampleRate: 44100, Channels: 2}
+	if !f.Valid() {
+		t.Fatal("valid format reported invalid")
+	}
+	if got := f.Frames(time.Second); got != 44100 {
+		t.Fatalf("Frames(1s) = %d", got)
+	}
+	if got := f.Frames(-500 * ms); got != -22050 {
+		t.Fatalf("Frames(-500ms) = %d", got)
+	}
+	if got := f.Duration(22050); got != 500*ms {
+		t.Fatalf("Duration(22050) = %v", got)
+	}
+	var zero ggau.Format
+	if zero.Valid() || zero.Frames(time.Second) != 0 || zero.Duration(100) != 0 {
+		t.Fatalf("zero format unexpected: %v %d %v", zero.Valid(), zero.Frames(time.Second), zero.Duration(100))
+	}
 }

@@ -125,7 +125,7 @@ func TestRecordReopens(t *testing.T) {
 		r := record(t, eng, s, ggau.RecordConfig{})
 		w.AdvanceFrames(960)
 		w.SetDefault("b")
-		if e := want[ggau.StreamReopened](t, log); e.Origin != any(r) {
+		if e := want[ggau.StreamReopened](t, log); e.Origin != r {
 			t.Fatalf("%+v", e)
 		}
 		w.AdvanceFrames(960)
@@ -162,7 +162,7 @@ func TestNamedMicrophoneVanishes(t *testing.T) {
 	r := record(t, eng, s, ggau.RecordConfig{Device: "usb"})
 	w.AdvanceFrames(960)
 	w.Remove("usb")
-	if e := want[ggau.DeviceLost](t, log); e.Origin != any(r) || e.Device != "usb" {
+	if e := want[ggau.DeviceLost](t, log); e.Origin != r || e.Device != "usb" {
 		t.Fatalf("%+v", e)
 	}
 	<-r.Done() // the sink is closed without Stop

@@ -30,12 +30,7 @@ type RecordStats struct {
 }
 
 // Duration is the length as time.
-func (s RecordStats) Duration() time.Duration {
-	if s.Format.SampleRate == 0 {
-		return 0
-	}
-	return timeAt(s.Frames, s.Format.SampleRate)
-}
+func (s RecordStats) Duration() time.Duration { return s.Format.Duration(s.Frames) }
 
 // Gap is a stretch of audio that was lost because the Sink was too slow, the
 // system skipped it, or the device was away.

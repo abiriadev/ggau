@@ -224,7 +224,7 @@ func TestEventQueueReclaimsMemory(t *testing.T) {
 	var q events
 	gate := make(chan struct{})
 	seen := make(chan struct{}, 100)
-	cancel := q.subscribe(func(Event) {
+	cancel := q.subscribe(nil, func(Event) {
 		<-gate
 		seen <- struct{}{}
 	})

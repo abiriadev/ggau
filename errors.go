@@ -12,6 +12,9 @@ var (
 	ErrNoDevice = driver.ErrNoDevice
 	// ErrPermission means that the user or the system denied the microphone.
 	ErrPermission = driver.ErrPermission
+	// ErrBlocked means that the platform blocked audio until user interaction,
+	// such as a browser's autoplay policy.
+	ErrBlocked = errors.New("audio blocked until user interaction")
 	// ErrBusy means that something else holds the device exclusively.
 	ErrBusy = driver.ErrBusy
 	// ErrUnsupported means that the platform or the device cannot do it.

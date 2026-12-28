@@ -1,14 +1,21 @@
 package ggau
 
 import (
+	"reflect"
 	"slices"
 	"sync"
 )
 
+// Origin is the stream owner named in [DeviceLost], [StreamError] and
+// [StreamReopened]: the [*Engine] for its output, a [*Recorder] or a [*Session].
+type Origin interface{ origin() }
+
+func (*Engine) origin()   {}
+func (*Recorder) origin() {}
+func (*Session) origin()  {}
+
 // Event is what Engine.Subscribe delivers: [DevicesChanged], [DeviceLost],
 // [StreamError], [StreamReopened], [EchoChanged] or [SinkFailed].
-//
-// Origin fields hold the *Engine for its output, a *Recorder or a *Session.
 type Event interface{ event() }
 
 // DevicesChanged reports that a device or a default device came, went or
@@ -20,7 +27,7 @@ type DevicesChanged struct{}
 // are paused and may be played again, on this device if it came back or after
 // SetOutput.
 type DeviceLost struct {
-	Origin any
+	Origin Origin
 	Device string // ID
 	Err    error
 }
@@ -29,14 +36,14 @@ type DeviceLost struct {
 // Retrying is true ggau keeps trying; otherwise it has given up, with the same
 // effects as [DeviceLost].
 type StreamError struct {
-	Origin   any
+	Origin   Origin
 	Err      error
 	Retrying bool
 }
 
 // StreamReopened reports that a stream runs again after an error, or moved to
 // the new default device.
-type StreamReopened struct{ Origin any }
+type StreamReopened struct{ Origin Origin }
 
 // EchoChanged reports a new state of a session's echo cancellation.
 type EchoChanged struct {
@@ -65,7 +72,24 @@ func (SinkFailed) event()     {}
 // cancel ends that. It does not wait for a call of fn that is in progress, and
 // may be called more than once. Closing the engine cancels all subscriptions.
 func (e *Engine) Subscribe(fn func(Event)) (cancel func()) {
-	return e.events.subscribe(fn)
+	return e.events.subscribe(nil, fn)
+}
+
+// On subscribes to events of type E only. Events of other types are not queued
+// for fn. It otherwise behaves like [Engine.Subscribe].
+func On[E Event](e *Engine, fn func(E)) (cancel func()) {
+	if fn == nil {
+		return func() {}
+	}
+	var filter reflect.Type
+	if t := reflect.TypeFor[E](); t.Kind() != reflect.Interface {
+		filter = t
+	}
+	return e.events.subscribe(filter, func(ev Event) {
+		if typed, ok := ev.(E); ok {
+			fn(typed)
+		}
+	})
 }
 
 // events hands events to its subscribers.
@@ -78,13 +102,17 @@ type events struct {
 // subscriber has a queue, so that a slow one does not hold up the others. Its
 // goroutine exists only while something is queued.
 type subscriber struct {
+	filter  reflect.Type // nil matches every Event
 	handle  func(Event)
 	queue   []Event
 	running bool
 }
 
-func (q *events) subscribe(fn func(Event)) (cancel func()) {
-	s := &subscriber{handle: fn}
+func (q *events) subscribe(filter reflect.Type, fn func(Event)) (cancel func()) {
+	if fn == nil {
+		return func() {}
+	}
+	s := &subscriber{filter: filter, handle: fn}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if !q.closed {
@@ -101,7 +129,16 @@ func (q *events) subscribe(fn func(Event)) (cancel func()) {
 func (q *events) emit(ev Event) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	var evType reflect.Type
 	for _, s := range q.subs {
+		if s.filter != nil {
+			if evType == nil {
+				evType = reflect.TypeOf(ev)
+			}
+			if evType != s.filter {
+				continue
+			}
+		}
 		s.queue = append(s.queue, ev)
 		if !s.running {
 			s.running = true

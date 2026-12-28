@@ -130,7 +130,7 @@ func TestEcho(t *testing.T) {
 		for {
 			e := log.next(t)
 			if e, ok := e.(ggau.StreamError); ok && !e.Retrying {
-				if !errors.Is(e.Err, ggau.ErrUnsupported) || e.Origin != any(strict) {
+				if !errors.Is(e.Err, ggau.ErrUnsupported) || e.Origin != strict {
 					t.Fatalf("%+v", e)
 				}
 				break
@@ -157,7 +157,7 @@ func TestSessionReopens(t *testing.T) {
 	w.AdvanceFrames(960)
 	w.Remove("speaker")
 	want[ggau.StreamError](t, log)
-	if e := want[ggau.StreamReopened](t, log); e.Origin != any(call) {
+	if e := want[ggau.StreamReopened](t, log); e.Origin != call {
 		t.Fatalf("%+v", e)
 	}
 	w.Speaker("").Take()
@@ -173,7 +173,7 @@ func TestSessionReopens(t *testing.T) {
 
 	named := session(t, eng, ggau.SessionConfig{Input: "microphone"})
 	w.Remove("microphone")
-	if e := want[ggau.DeviceLost](t, log); e.Origin != any(named) || e.Device != "microphone" {
+	if e := want[ggau.DeviceLost](t, log); e.Origin != named || e.Device != "microphone" {
 		t.Fatalf("%+v", e)
 	}
 	if w.Speaker("").Running() {
