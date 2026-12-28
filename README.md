@@ -53,6 +53,7 @@ call.NewPlayer(peer).Play()
 | `codec/flac` | FLAC reader |
 | `codec/mp3` | MP3 reader |
 | `codec/vorbis` | Ogg Vorbis reader |
+| `codec/opus` | Ogg Opus reader |
 | `voice` | Opus packets to and from a session |
 | `peaks` | waveforms at every zoom level |
 | `ggautest` | virtual speakers, microphones and time |

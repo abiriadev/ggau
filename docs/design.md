@@ -128,6 +128,7 @@ ggau/codec/wav         WAV 읽기와 쓰기
 ggau/codec/flac        FLAC 읽기 (mewkiz/flac)
 ggau/codec/mp3         MP3 읽기 (hajimehoshi/go-mp3)
 ggau/codec/vorbis      Ogg Vorbis 읽기 (jfreymuth/oggvorbis)
+ggau/codec/opus        Ogg Opus 읽기 (pion/opus)
 ggau/voice             Opus 송수신, 지터 버퍼, 손실 은닉, 클럭 보정
 ggau/peaks             파형용 다단계 min/max/RMS
 ggau/ggautest          가상 마이크와 스피커, 수동 시계
@@ -148,7 +149,7 @@ ggui/audio             컨트롤러, Waveform, LevelMeter (ggui 저장소, 아�
 
 내부 형식은 float32 인터리브, 48kHz다. 볼륨 변경, 정지, 탐색에는 짧은 램프를 넣는다.
 
-코덱은 모두 순수 Go 구현을 감싸며(`mewkiz/flac` Unlicense, `hajimehoshi/go-mp3` Apache-2.0, `jfreymuth/oggvorbis` MIT), 각 패키지가 `ggau.Source`·`Seeker`·`Sized`를 구현한다.
+코덱은 모두 순수 Go 구현을 감싸며(`mewkiz/flac` Unlicense, `hajimehoshi/go-mp3` Apache-2.0, `jfreymuth/oggvorbis` MIT, `pion/opus` MIT), 각 패키지가 `ggau.Source`·`Seeker`·`Sized`를 구현한다.
 
 ## 6. API
 
@@ -318,6 +319,15 @@ call.Stats()                    // 끊긴 횟수, 버퍼 길이, 손실
 
 `voice.Packet`은 순번, 48kHz 기준 미디어 타임스탬프, 페이로드를 담는다. RTP 헤더는 앱이 만든다.
 
+### 7.4 Opus 파일
+
+`codec/opus`는 통화와 같은 `pion/opus`로 디코드하고, Ogg 컨테이너는 직접 읽는다. `pion/opus/pkg/oggreader`는 앞에서부터만 읽어 길이를 알거나 탐색할 수 없다.
+
+- 출력은 항상 48kHz이며 1~2채널이다. 헤더의 출력 게인을 적용한다. 태그의 R128 게인은 적용하지 않는다.
+- 인코더 지연(pre-skip)과 끝의 채움을 잘라 원본 길이와 같게 한다(RFC 7845).
+- 탐색은 페이지의 위치 값(granule)으로 이분 탐색하고, 목표보다 400ms 앞에서부터 디코드해 버린다. RFC의 최소값은 80ms이지만 그때는 오차가 남는 음악이 있었다.
+- 이어 붙인 스트림은 첫 번째만 읽는다.
+
 ## 8. 파형
 
 - **파일:** 재생과 별개의 `Source`를 열어 백그라운드에서 여러 해상도의 min/max/RMS를 만들고 캐시한다. 화면은 확대 수준에 맞는 단계만 읽는다.
@@ -486,6 +496,8 @@ USB 마이크(Shure MV7)와 Mac Studio 내장 스피커로 6초짜리 합성 음
 | 32k, 5 | 1.53~1.56 | 1.55~1.57 | 1.19~1.20 | 2.33~2.38 |
 | 32k, 10 | 1.53~1.56 | 1.46~1.47 | 1.42~1.46 | 2.33~2.38 |
 | 48k, 10 | 1.04~1.07 | 1.12~1.13 | 1.07~1.11 | 1.93~2.01 |
+
+음악 파일로 `codec/opus`의 출력을 libopus의 float 출력과 비교했다. 스테레오 음악 171개에서 40초씩이며 x86-64에서 쟀다. 신호 대 오차 비가 모두 136dB 이상이었고, 파일 전체의 길이도 모두 같았다.
 
 ### A.5 믹서 고루틴의 우선순위
 
