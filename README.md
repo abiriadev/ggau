@@ -7,7 +7,7 @@ Audio playback, recording and voice calls for Go, without cgo.
   recording to any sink; level meters.
 - Calls with the system's echo cancellation, Opus, a jitter buffer and clock
   correction. The network is up to the app.
-- Pure-Go decoders for WAV, FLAC, MP3, Ogg Vorbis, and Ogg Opus; WAV writer.
+- Pure-Go decoders for WAV, FLAC, MP3, Ogg Vorbis, Ogg Opus, and AAC; WAV writer.
 - Waveform data for drawing, and virtual devices for tests.
 
 ggau is new and its API may change. BSD builds with a null backend (no devices yet).
@@ -54,6 +54,7 @@ call.NewPlayer(peer).Play()
 | `codec/mp3` | MP3 reader |
 | `codec/vorbis` | Ogg Vorbis reader |
 | `codec/opus` | Ogg Opus reader |
+| `codec/aac` | AAC reader for `.m4a` and `.aac` |
 | `voice` | Opus packets to and from a session |
 | `peaks` | waveforms at every zoom level |
 | `ggautest` | virtual speakers, microphones and time |

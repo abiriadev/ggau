@@ -29,7 +29,7 @@ ggau는 Go용 크로스 플랫폼 오디오 라이브러리다. 첫 사용자는
 - 네트워크 전송과 시그널링. 앱이 `pion/webrtc` 등으로 처리한다.
 - 브라우저 안의 음성 통화. 브라우저의 WebRTC를 쓰는 편이 낫다.
 - DAW나 악기 수준의 10ms 안팎 지연
-- 3채널 이상 출력(Opus의 3~8채널 파일은 스테레오로 섞어 읽는다), 3D 음향, 임의 노드 그래프
+- 3채널 이상 출력(Opus와 AAC의 3~8채널 파일은 스테레오로 섞어 읽는다), 3D 음향, 임의 노드 그래프
 - 모바일
 - BSD 장치 지원. ggui가 BSD를 지원하므로 null 드라이버로 빌드만 되게 한다.
 
@@ -129,6 +129,7 @@ ggau/codec/flac        FLAC 읽기 (mewkiz/flac)
 ggau/codec/mp3         MP3 읽기 (hajimehoshi/go-mp3)
 ggau/codec/vorbis      Ogg Vorbis 읽기 (jfreymuth/oggvorbis)
 ggau/codec/opus        Ogg Opus 읽기 (pion/opus)
+ggau/codec/aac         MP4와 ADTS의 AAC 읽기 (gen2brain/aac)
 ggau/voice             Opus 송수신, 지터 버퍼, 손실 은닉, 클럭 보정
 ggau/peaks             파형용 다단계 min/max/RMS
 ggau/ggautest          가상 마이크와 스피커, 수동 시계
@@ -149,7 +150,7 @@ ggui/audio             컨트롤러, Waveform, LevelMeter, audiotest (ggui 저�
 
 내부 형식은 float32 인터리브, 48kHz다. 볼륨 변경, 정지, 탐색에는 짧은 램프를 넣는다.
 
-코덱은 모두 순수 Go 구현을 감싸며(`mewkiz/flac` Unlicense, `hajimehoshi/go-mp3` Apache-2.0, `jfreymuth/oggvorbis` MIT, `pion/opus` MIT), 각 패키지가 `ggau.Source`·`Seeker`·`Sized`를 구현한다.
+코덱은 모두 순수 Go 구현을 감싸며(`mewkiz/flac` Unlicense, `hajimehoshi/go-mp3` Apache-2.0, `jfreymuth/oggvorbis` MIT, `pion/opus` MIT, `gen2brain/aac` MIT), 각 패키지가 `ggau.Source`·`Seeker`·`Sized`를 구현한다.
 
 ## 6. API
 
@@ -329,6 +330,18 @@ call.Stats()                    // 끊긴 횟수, 버퍼 길이, 손실
 - 잃어버린 페이지 자리는 다음 페이지의 위치 값에 맞춰 무음으로 채운다. 그래서 길이와 탐색 위치가 그대로다. 10분이 넘는 틈은 잘못된 위치 값으로 보고 무시한다.
 - 이어 붙인 스트림은 첫 번째만 읽는다. 일련번호가 같아도 구분하지만, 두 파일의 비트레이트가 크게 다르면 길이를 잘못 알 수 있다. 이때도 재생은 첫 번째 파일의 끝에서 멈춘다.
 
+### 7.5 AAC 파일
+
+`codec/aac`는 `gen2brain/aac`로 디코드한다. AAC-LC, HE-AAC, HE-AAC v2를 읽고 의존성이 없다. MP4(`.m4a`)와 ADTS(`.aac`) 컨테이너는 직접 읽는다.
+
+- 출력은 파일의 샘플레이트이며 1~2채널이다. HE-AAC는 확장된 샘플레이트로 읽고, 모노이면 디코더가 2채널로 낸다. 3~8채널 파일은 `codec/opus`와 같은 계수로 섞는다.
+- HE-AAC인지는 헤더에 없을 수 있어, 여는 동안 처음 24개 단위를 디코드해 알아낸다.
+- 인코더 지연과 끝의 채움은 iTunes의 `iTunSMPB` 태그나 편집 목록(`elst`)대로 잘라 원본 길이와 같게 한다. ADTS에는 이 정보가 없어 그대로 둔다.
+- MP4는 표에서, ADTS는 열 때 만든 색인에서 위치를 찾는다. 목표보다 2단위 앞에서부터 디코드해 버린다. HE-AAC는 헤더가 0.5초쯤마다 오므로 32단위 앞에서부터 한다.
+- 손상된 단위는 무음이 되고 길이는 그대로다. ADTS는 사라진 프레임의 길이를 알 수 없어 그만큼 짧아진다.
+- 조각난 MP4(`moof`), 암호화된 파일, 탐색할 수 없는 MP4는 읽지 않는다. 편집이 여러 개이면 시작 위치만 따른다.
+- AAC의 일부에는 나라에 따라 특허가 남아 있을 수 있다. import하지 않는 앱에는 들어가지 않는다.
+
 ## 8. 파형
 
 - **파일:** 재생과 별개의 `Source`를 열어 백그라운드에서 여러 해상도의 min/max/RMS를 만들고 캐시한다. 화면은 확대 수준에 맞는 단계만 읽는다.
@@ -499,6 +512,8 @@ USB 마이크(Shure MV7)와 Mac Studio 내장 스피커로 6초짜리 합성 음
 | 48k, 10 | 1.04~1.07 | 1.12~1.13 | 1.07~1.11 | 1.93~2.01 |
 
 음악 파일로 `codec/opus`의 출력을 libopus의 float 출력과 비교했다. 스테레오 음악 171개에서 40초씩이며 x86-64에서 쟀다. 신호 대 오차 비가 모두 136dB 이상이었고, 파일 전체의 길이도 모두 같았다.
+
+AAC는 `codec/aac`의 출력을 FFmpeg의 float 출력과 비교했다. 실제 `.m4a` 파일 45개(AAC-LC, 44.1kHz와 48kHz, 전체 길이)에서 신호 대 오차 비가 모두 135dB 이상이었다. 41개는 길이도 같았고, 4개는 파일에 적힌 끝에 맞춰 15~600프레임 짧다. HE-AAC와 v2는 짧은 시험 파일 4개에서 92~133dB였다.
 
 ### A.5 믹서 고루틴의 우선순위
 
