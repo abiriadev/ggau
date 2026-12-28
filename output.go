@@ -24,17 +24,19 @@ type output struct {
 	resting atomic.Bool // render consumes nothing
 	mixing  atomic.Bool // render is at work
 
-	active bool  // link goroutine only: something plays
-	until  int64 // and the mixer's time until when to run
+	active bool      // link goroutine only: something plays
+	until  int64     // and the mixer's time until when to run
+	asked  time.Time // since when the start waits for a source
 }
 
 func newOutput(e *Engine) *output {
 	o := &output{eng: e, mixer: newMixer(e.sync)}
 	o.link = newLink(e, e, []use{{kind: driver.Output, id: e.cfg.Output}}, hooks{
-		open: o.open, tick: o.tick, wants: o.wants, flow: o.flow, rest: o.rest, waits: o.dropClips, gone: o.gone, lasts: true,
+		open: o.open, tick: o.tick, wants: o.wants, delay: o.delay, flow: o.flow, rest: o.rest, waits: o.dropClips, gone: o.gone, lasts: true,
 	})
 	o.mixer.kick = o.kick
 	o.mixer.lag = o.lag
+	o.mixer.fed = o.link.wake
 	return o
 }
 
@@ -146,6 +148,32 @@ func (o *output) tick() time.Duration {
 
 func (o *output) wants() bool {
 	return o.active || o.mixer.flowing.Load() && o.mixer.mixed.Load() < o.until
+}
+
+// delay puts off the start until something can be heard at once. A device fills
+// its queue when it starts, and silence in there would delay the sound. A slow
+// source is not waited for long.
+func (o *output) delay() time.Duration {
+	const patience = 100 * time.Millisecond
+	some, late := o.mixer.gate != nil, false
+	o.mixer.each(func(p *Player) {
+		switch p.prepared() {
+		case ready:
+			some = true
+		case notYet:
+			late = true
+		}
+	})
+	if !some && late {
+		if o.asked.IsZero() {
+			o.asked = time.Now()
+		}
+		if left := patience - time.Since(o.asked); left > 0 {
+			return left
+		}
+	}
+	o.asked = time.Time{}
+	return 0
 }
 
 // dropClips drops clips, which would make no sense when a device turns up later.

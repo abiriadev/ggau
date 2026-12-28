@@ -540,8 +540,55 @@ func TestBigBlocks(t *testing.T) {
 	})
 }
 
+// TestStartWaitsForSource starts the device when there is something to hear, or
+// when that takes too long.
+func TestStartWaitsForSource(t *testing.T) {
+	for name, c := range map[string]struct {
+		read     time.Duration
+		off, run time.Duration // since Play
+	}{
+		"quick source": {10 * ms, 25 * ms, 40 * ms}, // three reads are enough
+		"slow source":  {400 * ms, 95 * ms, 110 * ms},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := ggautest.NewWorld()
+				eng := w.AsyncEngine(ggau.Config{})
+				defer eng.Close()
+				src := endless(0.5)
+				read := src.read
+				src.read = func(ctx context.Context, dst []float32) (int, error) {
+					select {
+					case <-time.After(c.read):
+						return read(ctx, dst)
+					case <-ctx.Done():
+						return 0, ctx.Err()
+					}
+				}
+				eng.NewPlayer(src).Play()
+				time.Sleep(c.off)
+				synctest.Wait()
+				if w.Speaker("").Running() {
+					t.Fatal("started with nothing to play")
+				}
+				time.Sleep(c.run - c.off)
+				synctest.Wait()
+				if !w.Speaker("").Running() {
+					t.Fatal("did not start")
+				}
+				if name == "quick source" {
+					w.AdvanceFrames(480)
+					if out := w.Speaker("").Take(); out[len(out)-1] != 0.5 {
+						t.Fatal("silence at the start")
+					}
+				}
+			})
+		})
+	}
+}
+
 // TestBigStart opens a session, silent at first, on a device that asks for more
-// at once than is ready. Nobody can hear that.
+// at once than is ready, and then for more. Nobody can hear that.
 func TestBigStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := ggautest.NewWorld()
@@ -552,7 +599,7 @@ func TestBigStart(t *testing.T) {
 		synctest.Wait()
 		w.AdvanceFrames(1440)
 		w.SetBlocks(480)
-		time.Sleep(10 * ms) // the device plays what it got
+		w.AdvanceFrames(480) // before the mixer had time to act
 		w.Run(30 * time.Second)
 		if s := call.Stats(); s.Underruns != 0 || s.Silence != 0 || s.Buffer != 20*ms {
 			t.Fatalf("%+v", s)

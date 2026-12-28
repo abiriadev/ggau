@@ -377,3 +377,27 @@ func (p *Player) nudge() {
 	p.signal()
 	p.m.changed()
 }
+
+type readiness int
+
+const (
+	silent readiness = iota // it does not play
+	notYet
+	ready
+)
+
+// prepared tells whether enough was read to be heard. No device may be running.
+func (p *Player) prepared() readiness {
+	c, s := p.ctl.Load(), p.seg.Load()
+	switch {
+	case !c.playing:
+		return silent
+	case p.live:
+		return ready
+	case s == nil || s.gen != c.gen:
+		return notYet
+	case s.clip != nil || s.end.Load() != nil || s.ring.Len()/2 >= s.ready:
+		return ready
+	}
+	return notYet
+}

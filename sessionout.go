@@ -25,7 +25,7 @@ type sessionOut struct {
 	low       atomic.Int64 // least that a callback left behind, since looked at
 
 	// Callback only.
-	begun bool // audio arrived since the device started
+	begun bool // a callback got all it wanted since the device started
 	dry   bool
 	gate  int // as in voice
 	tail  tail
@@ -68,7 +68,6 @@ func (o *sessionOut) read(dst []float32) {
 	}
 	got := o.ring.Read(dst)
 	clear(dst[got:])
-	first := !o.begun
 	for i := 0; i < got && o.gate < rampFrames; i += 2 {
 		o.gate++
 		g := float32(o.gate) / rampFrames
@@ -76,20 +75,19 @@ func (o *sessionOut) read(dst []float32) {
 		dst[i+1] *= g
 	}
 	if got > 0 {
-		o.begun = true
 		o.last = [2]float32{dst[got-2], dst[got-1]}
 	}
 	o.tail.add(dst)
 	if got == len(dst) {
-		o.dry = false
+		o.begun, o.dry = true, false
 		if left := int64(o.ring.Len() / 2); left < o.low.Load() {
 			o.low.Store(left)
 		}
 		return
 	}
-	if !o.begun || first && o.last == [2]float32{} {
+	if !o.begun && o.last == [2]float32{} {
 		// Nothing was cut off. Some devices want more at the start than ever
-		// after, and a call begins with silence.
+		// after, and at once.
 		return
 	}
 	o.silence.Add(int64(len(dst)-got) / 2)
@@ -109,6 +107,7 @@ func (o *sessionOut) read(dst []float32) {
 func (o *sessionOut) empty() {
 	o.ring.Discard(o.ring.Len())
 	o.begun, o.dry, o.tail.left, o.gate = false, false, 0, rampFrames
+	o.last = [2]float32{}
 }
 
 // adapt grows the target after an underrun and shrinks it slowly when there

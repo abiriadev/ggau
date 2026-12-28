@@ -64,8 +64,9 @@ type hooks struct {
 	// tick runs whenever something may have changed, and again after the
 	// time it returns, if that is not zero.
 	tick  func() time.Duration
-	wants func() bool // whether the stream should run
-	flow  func(bool)  // called before it starts and after it stopped
+	wants func() bool          // whether the stream should run
+	delay func() time.Duration // how long to put off the start; asked again on every wake
+	flow  func(bool)           // called before it starts and after it stopped
 	// rest runs before the stream stops, so that nothing more is consumed. It
 	// may refuse unless the stream must stop.
 	rest  func(must bool) bool
@@ -252,6 +253,11 @@ func (l *link) step() time.Duration {
 		}
 		return min(wait, d)
 	case want && !l.started:
+		if l.delay != nil {
+			if d := l.delay(); d > 0 {
+				return min(wait, d)
+			}
+		}
 		return l.start()
 	case !want && l.started:
 		if l.rest != nil && !l.rest(false) {
