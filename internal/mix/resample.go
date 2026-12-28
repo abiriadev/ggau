@@ -1,14 +1,74 @@
 package mix
 
-import "math"
+import (
+	"math"
+	"sync"
+)
 
 const (
-	stopband  = 92.0    // dB of attenuation the window is designed for
-	minPhases = 256     // filter phases per frame of the lower rate
-	maxTable  = 1 << 16 // coefficients; rate pairs that need more interpolate
-	maxDrift  = 0.02
-	driftRate = 0.02 // drift change per second
+	stopband         = 92.0    // dB of attenuation the window is designed for
+	minPhases        = 256     // filter phases per frame of the lower rate
+	maxTable         = 1 << 16 // coefficients; rate pairs that need more interpolate
+	maxDrift         = 0.02
+	driftRate        = 0.02 // drift change per second
+	maxCachedFilters = 32
 )
+
+type filterKey struct{ num, den int }
+
+type filterSpec struct {
+	half, taps, phases int
+	table              []float32
+}
+
+var (
+	filterCacheMu sync.RWMutex
+	filterCache   = map[filterKey]filterSpec{}
+	filterOrder   []filterKey
+)
+
+func cachedFilter(num, den int) filterSpec {
+	key := filterKey{num, den}
+	filterCacheMu.RLock()
+	spec, ok := filterCache[key]
+	filterCacheMu.RUnlock()
+	if ok {
+		return spec
+	}
+	low := min(1, float64(den)/float64(num)) // lower Nyquist over the input's
+	// Other rates cut off fully at the lower Nyquist frequency. Equal rates
+	// center the slope on it instead, which makes phase 0 a single 1 and so
+	// lets a drift begin without a step. Only the top tenth can then alias.
+	cutoff, width := 0.95*low, 0.1*low
+	if num == 1 && den == 1 {
+		cutoff, width = 1, 0.2
+	}
+	half := int(math.Ceil((stopband - 7.95) / (2.285 * math.Pi * width) / 2))
+	taps := 2 * half
+
+	least := int(math.Ceil(minPhases * low))
+	phases := least
+	if p := den * ((least + den - 1) / den); p*taps <= maxTable {
+		phases = p // every position without drift falls on a row
+	}
+	spec = filterSpec{half: half, taps: taps, phases: phases, table: filter(half, phases, cutoff)}
+
+	filterCacheMu.Lock()
+	if existing, ok := filterCache[key]; ok {
+		filterCacheMu.Unlock()
+		return existing
+	}
+	if len(filterOrder) >= maxCachedFilters {
+		delete(filterCache, filterOrder[0])
+		copy(filterOrder, filterOrder[1:])
+		filterOrder[len(filterOrder)-1] = key
+	} else {
+		filterOrder = append(filterOrder, key)
+	}
+	filterCache[key] = spec
+	filterCacheMu.Unlock()
+	return spec
+}
 
 // Resampler converts interleaved audio between sample rates. It keeps state
 // between calls and is not safe for concurrent use.
@@ -50,33 +110,19 @@ func NewResampler(channels, from, to int) *Resampler {
 	}
 	g := gcd(from, to)
 	num, den := from/g, to/g
-	low := min(1, float64(to)/float64(from)) // lower Nyquist over the input's
-
-	// Other rates cut off fully at the lower Nyquist frequency. Equal rates
-	// center the slope on it instead, which makes phase 0 a single 1 and so
-	// lets a drift begin without a step. Only the top tenth can then alias.
-	cutoff, width := 0.95*low, 0.1*low
-	if from == to {
-		cutoff, width = 1, 0.2
-	}
-	half := int(math.Ceil((stopband - 7.95) / (2.285 * math.Pi * width) / 2))
-	taps := 2 * half
-
-	least := int(math.Ceil(minPhases * low))
-	phases := least
-	if p := den * ((least + den - 1) / den); p*taps <= maxTable {
-		phases = p // every position without drift falls on a row
-	}
+	spec := cachedFilter(num, den)
 	r := &Resampler{
 		ch: channels, copy: from == to,
-		taps: taps, half: half, phases: phases,
-		table: filter(half, phases, cutoff),
-		scale: float64(phases) / float64(den),
+		taps: spec.taps, half: spec.half, phases: spec.phases,
+		table: spec.table,
+		scale: float64(spec.phases) / float64(den),
 		den:   den, whole: num / den, part: num % den, num: float64(num),
 		slew: driftRate / float64(to),
 	}
+	bufSize := spec.taps + max(spec.taps, 512)
+	backing := make([]float32, channels*bufSize)
 	for c := range channels {
-		r.buf[c] = make([]float32, taps+max(taps, 512))
+		r.buf[c] = backing[c*bufSize : (c+1)*bufSize]
 	}
 	r.Reset()
 	return r
@@ -96,19 +142,94 @@ func (r *Resampler) SetDrift(d float64) {
 // than the frames written need.
 func (r *Resampler) Process(dst, src []float32) (written, consumed int) {
 	in, out := len(src)/r.ch, len(dst)/r.ch
+	if r.copy && r.pos == 0 && r.rem == 0 && r.drift == 0 && r.target == 0 && r.start+r.half-1 <= r.n {
+		return r.processCopy(dst, src, in, out)
+	}
 	for written < out {
 		if need := r.start + r.taps - r.n; need > 0 {
-			k := min(need, in-consumed)
+			avail := in - consumed
+			if avail < need {
+				r.push(src[consumed*r.ch:], avail)
+				return written, in
+			}
+			k := r.batchNeed(need, out-written, avail)
 			r.push(src[consumed*r.ch:], k)
 			consumed += k
-			if k < need {
-				return written, consumed
-			}
 		}
 		r.emit(dst[written*r.ch:])
 		written++
 	}
 	return written, consumed
+}
+
+// batchNeed returns how many input frames to push at once for remOut remaining
+// output frames without consuming more than those frames will need.
+func (r *Resampler) batchNeed(need, remOut, avail int) int {
+	if remOut <= 1 {
+		return need
+	}
+	maxFit := len(r.buf[0]) - (r.n - r.start)
+	limit := min(avail, maxFit)
+	if limit <= need {
+		return need
+	}
+	m := remOut - 1
+	if r.drift == 0 && r.target == 0 {
+		adv := int64(m)*int64(r.whole) + (int64(r.pos)+int64(m)*int64(r.part))/int64(r.den)
+		return int(min(int64(need)+adv, int64(limit)))
+	}
+	if adv := int(math.Floor(float64(m)*r.num*(1-maxDrift)/float64(r.den))) - 1; adv > 0 {
+		return min(need+adv, limit)
+	}
+	return need
+}
+
+// processCopy handles equal rates with zero drift by copying directly from src
+// into dst while keeping the filter delay line populated for a later SetDrift
+// or Drain.
+func (r *Resampler) processCopy(dst, src []float32, in, out int) (written, consumed int) {
+	if out == 0 {
+		return 0, 0
+	}
+	need := r.start + r.taps - r.n
+	if need > 0 && in < need {
+		r.push(src, in)
+		return 0, in
+	}
+	m := min(out, 1+in-need)
+	take := max(0, need+m-1)
+
+	base := r.start + r.half - 1
+	fromBuf := min(m, r.n-base)
+	if fromBuf > 0 {
+		if r.ch == 1 {
+			copy(dst[:fromBuf], r.buf[0][base:base+fromBuf])
+		} else {
+			a, b := r.buf[0][base:base+fromBuf], r.buf[1][base:base+fromBuf]
+			d := dst[:2*fromBuf]
+			for i := range a {
+				d[2*i], d[2*i+1] = a[i], b[i]
+			}
+		}
+	}
+	if fromSrc := m - fromBuf; fromSrc > 0 {
+		copy(dst[fromBuf*r.ch:m*r.ch], src[:fromSrc*r.ch])
+	}
+
+	newStart := r.start + m
+	if take == 0 {
+		r.start = newStart
+		return m, 0
+	}
+	if newStart < r.n {
+		r.start = newStart
+		r.push(src, take)
+	} else {
+		skip := newStart - r.n
+		r.start, r.n = 0, 0
+		r.push(src[skip*r.ch:], take-skip)
+	}
+	return m, take
 }
 
 // Drain writes the output still held in the filter once the input has ended.
