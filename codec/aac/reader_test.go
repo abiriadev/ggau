@@ -348,6 +348,10 @@ func TestMP4Forms(t *testing.T) {
 		"co64":        {func(f *film) { f.wide = true }, 0},
 		"QuickTime 1": {func(f *film) { f.version = 1 }, 0},
 		"QuickTime 2": {func(f *film) { f.version = 2 }, 0},
+		"the second description": {func(f *film) {
+			f.entries = [][]byte{box("enca", make([]byte, 28)), f.entryBox()}
+			f.entry = 2
+		}, 0},
 		"a long edit": {func(f *film) { f.elst = slices.Concat([]byte{1, 0, 0, 0}, u32(1), u64(0), u64(1024), u32(1<<16)) }, 1024},
 	} {
 		f := stereoFilm(t)
@@ -521,6 +525,11 @@ func TestFailedSeek(t *testing.T) {
 
 func TestErrors(t *testing.T) {
 	data := load(t, "stereo.m4a")
+	two := stereoFilm(t)
+	two.entries = [][]byte{two.entryBox(), box("enca", make([]byte, 28))}
+	encrypted := two
+	encrypted.entry = 2
+	two.stsc = slices.Concat(u32(0), u32(2), u32(1), u32(9), u32(1), u32(2), u32(9), u32(2))
 	fragmented := stereoFilm(t)
 	fragmented.mvex = true
 	for name, tc := range map[string]struct {
@@ -543,6 +552,8 @@ func TestErrors(t *testing.T) {
 		"fragments":       {bytes.NewReader(film{config: []byte{0x12, 0x10}, rate: 44100, unit: 1024, mvex: true}.bytes()), aac.ErrUnsupported},
 		"more fragments":  {bytes.NewReader(fragmented.bytes()), aac.ErrUnsupported},
 		"compact sizes":   {bytes.NewReader(change(t, change(t, data, "stsz", -4, []byte("stz2")...), "stsc", 0, 0)), aac.ErrUnsupported},
+		"two formats":     {bytes.NewReader(two.bytes()), aac.ErrUnsupported},
+		"encrypted":       {bytes.NewReader(encrypted.bytes()), aac.ErrUnsupported},
 		"a rate too low":  {bytes.NewReader(film{config: explicitRate(500), rate: 500, unit: 1024, units: [][]byte{quiet(false)}}.bytes()), aac.ErrUnsupported},
 	} {
 		start := time.Now()

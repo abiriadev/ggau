@@ -131,7 +131,11 @@ func readMP4(in *input) (*mp4, error) {
 			continue
 		}
 		stbl := find(x.body, "mdia", "minf", "stbl")
-		asc, kind := audioConfig(find(stbl, "stsd"))
+		n, err := description(stbl)
+		if err != nil {
+			return nil, err
+		}
+		asc, kind := audioConfig(find(stbl, "stsd"), n)
 		if asc == nil {
 			other = kind
 			continue
@@ -190,15 +194,33 @@ func readMovie(in *input, size int64) ([]byte, error) {
 	return nil, invalid("no index")
 }
 
-// audioConfig returns the decoder's configuration from a sample description,
-// or else what kind of audio it is of.
-func audioConfig(stsd []byte) (asc []byte, kind string) {
+// description returns which of the sample descriptions is of the units,
+// counted from 1.
+func description(stbl []byte) (uint32, error) {
+	n := uint32(1)
+	runs := table(find(stbl, "stsc"), 12)
+	for i := 0; i < len(runs); i += 12 {
+		x := max(1, binary.BigEndian.Uint32(runs[i+8:]))
+		if i > 0 && x != n {
+			return 0, unsupported("a track that changes its format")
+		}
+		n = x
+	}
+	return n, nil
+}
+
+// audioConfig returns the decoder's configuration from the nth sample
+// description, or else what kind of audio it is of.
+func audioConfig(stsd []byte, n uint32) (asc []byte, kind string) {
 	if len(stsd) < 8 {
 		return nil, ""
 	}
-	var entry box // the first
-	for entry = range boxes(stsd[8:]) {
-		break
+	var entry box
+	for x := range boxes(stsd[8:]) {
+		if n--; n == 0 {
+			entry = x
+			break
+		}
 	}
 	if entry.kind != "mp4a" || len(entry.body) < 28 {
 		return nil, entry.kind
