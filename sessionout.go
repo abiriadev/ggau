@@ -17,7 +17,7 @@ const (
 // sessionOut is the ring between a session's mixer goroutine and the driver's
 // callback. The ring is kept as short as the mixer's punctuality allows.
 type sessionOut struct {
-	ring      *mix.Ring    // stereo
+	ring      *mix.Ring[float32] // stereo
 	target    atomic.Int64 // frames to have ready
 	underruns atomic.Int64
 	silence   atomic.Int64 // frames
@@ -39,7 +39,7 @@ type sessionOut struct {
 }
 
 func (o *sessionOut) init() {
-	o.ring = mix.NewRing(rate) // half a second
+	o.ring = mix.NewRing[float32](rate) // half a second
 	o.target.Store(leastBuffer)
 	o.low.Store(o.lowest())
 	o.gate = rampFrames

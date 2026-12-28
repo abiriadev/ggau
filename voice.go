@@ -11,7 +11,7 @@ type segment struct {
 	gen   uint64
 	loop  uint64    // iteration within gen, when looping
 	start int64     // position in the source
-	ring  *mix.Ring // stereo, filled by the player's goroutine
+	ring  *mix.Ring[float32] // stereo, filled by the player's goroutine
 	clip  *Clip     // instead of ring
 	ready int       // frames wanted before sound starts
 	next  atomic.Pointer[segment]

@@ -759,3 +759,32 @@ func TestCallbacksDoNotAllocate(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleTable(t *testing.T) {
+	var tab handleTable[int]
+	if tab.get(0) != nil || tab.get(1) != nil {
+		t.Fatal("empty table returned non-nil")
+	}
+	a, b := 1, 2
+	h1 := tab.add(&a)
+	if tab.get(h1) != &a || tab.len() != 1 {
+		t.Fatalf("get(%d) = %v, len = %d", h1, tab.get(h1), tab.len())
+	}
+	tab.remove(h1)
+	if tab.get(h1) != nil || tab.len() != 0 {
+		t.Fatalf("removed handle still found: %v", tab.get(h1))
+	}
+	// Slot reuse must bump generation so h1 never resolves to b.
+	h2 := tab.add(&b)
+	if h2 == h1 || tab.get(h1) != nil || tab.get(h2) != &b {
+		t.Fatalf("stale handle collision: h1=%#x h2=%#x get(h1)=%v get(h2)=%v", h1, h2, tab.get(h1), tab.get(h2))
+	}
+	if n := testing.AllocsPerRun(100, func() { _ = tab.get(h2) }); n != 0 {
+		t.Fatalf("get allocated %v times", n)
+	}
+	tab.remove(h2)
+	tab.remove(h2) // idempotent
+	if tab.len() != 0 {
+		t.Fatalf("len = %d", tab.len())
+	}
+}

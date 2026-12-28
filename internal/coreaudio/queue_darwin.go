@@ -148,7 +148,6 @@ func (q *queue) dispose() {
 		q.watch.stop()
 	}
 	q.sys.queues.dispose(q.q)
-	handles.remove(q.handle)
 }
 
 // output plays through an AudioQueue. Ported from oto, see FORK.md.
@@ -170,10 +169,10 @@ func openOutput(sys *system, cfg driver.OutputConfig) (driver.Stream, error) {
 	o := &output{render: cfg.Render, frames: size}
 	o.sys, o.ch, o.end = sys, cfg.Channels, end
 	o.init(o, cfg.OnLost)
-	o.handle = handles.add(o)
+	o.handle = outputHandles.add(o)
 	var st int32
 	if o.q, st = sys.queues.newOutput(floatFormat(cfg.Channels), o.handle); st != 0 {
-		handles.remove(o.handle)
+		outputHandles.remove(o.handle)
 		return nil, failure("AudioQueueNewOutput", st)
 	}
 	if err := o.prepare(size, count); err != nil {
@@ -195,6 +194,11 @@ func split(want time.Duration, cycle int) (count, size int) {
 }
 
 func (o *output) reset() { o.at = timeStamp{} }
+
+func (o *output) dispose() {
+	o.queue.dispose()
+	outputHandles.remove(o.handle)
+}
 
 func (o *output) start() (err error) {
 	onThread(func() {
@@ -262,8 +266,8 @@ func (o *output) Latency() (time.Duration, bool) {
 }
 
 func onQueueOutput(handle, _ uintptr, b *queueBuffer) {
-	o, ok := handles.get(handle).(*output)
-	if !ok || !o.enter(0) {
+	o := outputHandles.get(handle)
+	if o == nil || !o.enter(0) {
 		return
 	}
 	o.beats.Add(1)
@@ -307,10 +311,10 @@ func openInput(sys *system, cfg driver.InputConfig) (driver.Stream, error) {
 		i.mix = make([]float32, inputFrames*cfg.Channels)
 	}
 	i.init(i, cfg.OnLost)
-	i.handle = handles.add(i)
+	i.handle = inputHandles.add(i)
 	var st int32
 	if i.q, st = sys.queues.newInput(floatFormat(i.ch), i.handle); st != 0 {
-		handles.remove(i.handle)
+		inputHandles.remove(i.handle)
 		return nil, failure("AudioQueueNewInput", st)
 	}
 	if err := i.prepare(inputFrames, inputBuffers); err != nil {
@@ -321,6 +325,11 @@ func openInput(sys *system, cfg driver.InputConfig) (driver.Stream, error) {
 }
 
 func (i *input) reset() { i.line = timeline{} }
+
+func (i *input) dispose() {
+	i.queue.dispose()
+	inputHandles.remove(i.handle)
+}
 
 func (i *input) start() error {
 	var args scratch // a late callback may be using the other
@@ -333,8 +342,8 @@ func (i *input) start() error {
 }
 
 func onQueueInput(handle, _ uintptr, b *queueBuffer, t *timeStamp, _ uint32, _ unsafe.Pointer) {
-	i, ok := handles.get(handle).(*input)
-	if !ok || !i.enter(0) {
+	i := inputHandles.get(handle)
+	if i == nil || !i.enter(0) {
 		return
 	}
 	i.beats.Add(1)

@@ -78,7 +78,7 @@ func openDuplex(sys *system, cfg driver.DuplexConfig) (driver.Duplex, error) {
 	if d.unit, st = sys.units.open(unitVoice); st != 0 {
 		return nil, failure("open voice unit", st)
 	}
-	d.handle = handles.add(d)
+	d.handle = duplexHandles.add(d)
 	if err := d.setup(cfg.Echo); err != nil {
 		d.Close()
 		return nil, err
@@ -238,7 +238,7 @@ func (d *duplex) dispose() {
 		d.watch.stop()
 	}
 	d.sys.units.dispose(d.unit)
-	handles.remove(d.handle)
+	duplexHandles.remove(d.handle)
 }
 
 func (d *duplex) Latency() (time.Duration, bool) {
@@ -251,8 +251,8 @@ func onUnitOutput(handle uintptr, _ *uint32, t *timeStamp, _, n uint32, l *buffe
 		return 0
 	}
 	dst := unsafe.Slice((*float32)(l.buf.data), l.buf.size/4)
-	d, ok := handles.get(handle).(*duplex)
-	if !ok || !d.enter(laneOutput) {
+	d := duplexHandles.get(handle)
+	if d == nil || !d.enter(laneOutput) {
 		clear(dst)
 		return 0
 	}
@@ -279,8 +279,8 @@ func (d *duplex) play(dst []float32, n int) {
 }
 
 func onUnitInput(handle uintptr, flags *uint32, t *timeStamp, bus, n uint32, _ *bufferList) int32 {
-	d, ok := handles.get(handle).(*duplex)
-	if !ok || !d.enter(laneInput) {
+	d := duplexHandles.get(handle)
+	if d == nil || !d.enter(laneInput) {
 		return 0
 	}
 	d.record(flags, t, bus, n)

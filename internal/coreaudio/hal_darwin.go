@@ -291,7 +291,7 @@ type watcher struct {
 // watch calls fn on a CoreAudio thread, so fn must not block.
 func (s *system) watch(fn func(), props ...property) (*watcher, error) {
 	w := &watcher{sys: s, fn: fn}
-	w.handle = handles.add(w)
+	w.handle = watcherHandles.add(w)
 	for _, p := range props {
 		if slices.Contains(w.props, p) { // one device in both directions
 			continue
@@ -307,7 +307,7 @@ func (s *system) watch(fn func(), props ...property) (*watcher, error) {
 
 // stop may be repeated, but not concurrently.
 func (w *watcher) stop() {
-	handles.remove(w.handle)
+	watcherHandles.remove(w.handle)
 	for _, p := range w.props {
 		w.sys.hal.unlisten(p, w.handle)
 	}
@@ -315,7 +315,7 @@ func (w *watcher) stop() {
 }
 
 func onProperty(_, _ uint32, _ unsafe.Pointer, handle uintptr) int32 {
-	if w, ok := handles.get(handle).(*watcher); ok {
+	if w := watcherHandles.get(handle); w != nil {
 		w.fn()
 	}
 	return 0

@@ -78,7 +78,8 @@ func (f *feeder) turn(ctx context.Context, c *control) {
 	if !p.live {
 		s.ready = readFirst
 	}
-	s.ring = mix.NewRing(p.ringCap())
+	s.ring = mix.NewRing[float32](p.ringCap())
+	p.fillSeg.Store(s)
 	p.seg.Store(s)
 	p.m.changed()
 }
@@ -104,7 +105,7 @@ func (p *Player) limit() int {
 
 // refill wakes the reading goroutine when it is time to read more.
 func (p *Player) refill() {
-	s := p.seg.Load()
+	s := p.fillSeg.Load()
 	if s == nil || s.ring == nil || s.end.Load() != nil {
 		return
 	}
@@ -176,18 +177,18 @@ func (f *feeder) chain(ctx context.Context) bool {
 	if f.p.ctl.Load().gen != s.gen {
 		return true
 	}
-	var ring *mix.Ring
+	var ring *mix.Ring[float32]
 	if f.prev != nil {
 		ring = f.prev.ring
 		ring.Discard(ring.Len())
 	} else {
-		ring = mix.NewRing(f.p.ringCap())
+		ring = mix.NewRing[float32](f.p.ringCap())
 	}
 	next := &segment{gen: s.gen, loop: s.loop + 1, ring: ring}
 	s.next.Store(next)
 	s.end.Store(&ending{})
 	f.prev, f.seg, f.wrote = s, next, 0
-	f.p.seg.Store(next)
+	f.p.fillSeg.Store(next)
 	f.p.m.changed()
 	return true
 }

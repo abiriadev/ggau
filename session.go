@@ -3,7 +3,6 @@ package ggau
 import (
 	"context"
 	"fmt"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -88,7 +87,7 @@ type Session struct {
 	mu      sync.Mutex
 	duplex  driver.Duplex // link goroutine only writes
 	polled  time.Time     // link goroutine only
-	recs    atomic.Pointer[[]*Recorder]
+	recs    cowSlice[*Recorder]
 	why     error // what ended it, once something has
 	quit    chan struct{}
 	done    chan struct{}
@@ -104,7 +103,6 @@ func (e *Engine) OpenSession(ctx context.Context, c SessionConfig) (*Session, er
 		eng: e, cfg: c, mixer: newMixer(e.sync), lower: func() {},
 		quit: make(chan struct{}), done: make(chan struct{}), mixing: make(chan struct{}),
 	}
-	s.recs.Store(&[]*Recorder{})
 	s.out.init()
 	s.mixer.kick = func() { signal(s.mixer.fed) }
 	s.mixer.fed = make(chan struct{}, 1)
@@ -179,7 +177,7 @@ func (s *Session) flow(on bool) {
 	if !on {
 		s.duplex = nil
 		s.inLevel.clear()
-		for _, r := range *s.recs.Load() {
+		for _, r := range s.recs.load() {
 			r.level.clear()
 		}
 	}
@@ -216,7 +214,7 @@ func (s *Session) capture(c driver.Captured, epoch int) {
 	if c.Gap > 0 {
 		s.lost.Add(c.Gap)
 	}
-	recs := *s.recs.Load()
+	recs := s.recs.load()
 	muted := s.muted.Load()
 	if !muted && s.mute == 0 {
 		for _, r := range recs {
@@ -277,8 +275,7 @@ func (s *Session) add(r *Recorder, started bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.why == nil && started {
-		rs := append(slices.Clone(*s.recs.Load()), r)
-		s.recs.Store(&rs)
+		s.recs.add(r)
 	}
 	return s.why
 }
@@ -286,8 +283,7 @@ func (s *Session) add(r *Recorder, started bool) error {
 func (s *Session) remove(r *Recorder) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rs := slices.DeleteFunc(slices.Clone(*s.recs.Load()), func(o *Recorder) bool { return o == r })
-	s.recs.Store(&rs)
+	s.recs.remove(r)
 }
 
 // NewPlayer returns a paused player on the session's output, whose sound the
@@ -432,7 +428,7 @@ func (s *Session) end(why error) {
 	s.once.Do(func() {
 		why = s.settle(why)
 		s.mu.Lock()
-		recs := *s.recs.Swap(&[]*Recorder{})
+		recs := s.recs.swap(nil)
 		s.mu.Unlock()
 		var gone error // closing the session is a normal end for a recorder
 		if why != ErrClosed {

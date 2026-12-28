@@ -3,7 +3,6 @@ package coreaudio
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"runtime"
 	"sync"
@@ -12,46 +11,115 @@ import (
 	"github.com/ironpark/ggau/internal/driver"
 )
 
-// handles maps the user data of the shared callbacks to Go values. Lookups
-// take no lock because audio callbacks make them.
-var handles registry
+// Typed handle tables map the user data of shared callbacks to Go pointers
+// without locks, map lookups or interface assertions on the audio threads.
+var (
+	outputHandles  handleTable[output]
+	inputHandles   handleTable[input]
+	duplexHandles  handleTable[duplex]
+	watcherHandles handleTable[watcher]
+)
 
-type registry struct {
-	mu   sync.Mutex
-	last uintptr
-	m    atomic.Pointer[map[uintptr]any] // replaced, never changed
+const (
+	handleIndexBits = 16
+	handleIndexMask = (1 << handleIndexBits) - 1
+)
+
+type handleSlot[T any] struct {
+	gen atomic.Uint64
+	val atomic.Pointer[T]
 }
 
-func (r *registry) add(v any) uintptr {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.last++
-	h := r.last
-	r.edit(func(m map[uintptr]any) { m[h] = v })
-	return h
+// handleTable maps uintptr handles to *T without locking in get. The low 16
+// bits hold a 1-based slot index (0 is invalid); the upper bits hold a
+// generation counter so stale handles never alias a reused slot.
+type handleTable[T any] struct {
+	mu    sync.Mutex
+	count atomic.Int64
+	slots atomic.Pointer[[]*handleSlot[T]]
+	free  []int
 }
 
-func (r *registry) remove(h uintptr) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.edit(func(m map[uintptr]any) { delete(m, h) })
-}
-
-func (r *registry) edit(fn func(map[uintptr]any)) {
-	next := map[uintptr]any{}
-	if m := r.m.Load(); m != nil {
-		maps.Copy(next, *m)
+func (t *handleTable[T]) add(v *T) uintptr {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var list []*handleSlot[T]
+	if sp := t.slots.Load(); sp != nil {
+		list = *sp
 	}
-	fn(next)
-	r.m.Store(&next)
+	var idx int
+	var slot *handleSlot[T]
+	if n := len(t.free); n > 0 {
+		idx = t.free[n-1]
+		t.free = t.free[:n-1]
+		slot = list[idx]
+	} else {
+		idx = len(list)
+		if idx >= handleIndexMask {
+			panic("coreaudio: too many open handles")
+		}
+		slot = &handleSlot[T]{}
+		next := make([]*handleSlot[T], idx+1)
+		copy(next, list)
+		next[idx] = slot
+		t.slots.Store(&next)
+	}
+	// Generation is always odd when live and bumped to even on remove, so a
+	// reader checking gen before and after val.Load never sees a reused slot.
+	g := slot.gen.Load() + 1
+	if g == 0 {
+		g = 1
+	}
+	slot.val.Store(v)
+	slot.gen.Store(g)
+	t.count.Add(1)
+	return uintptr(g<<handleIndexBits | uint64(idx+1))
 }
 
-func (r *registry) get(h uintptr) any {
-	if m := r.m.Load(); m != nil {
-		return (*m)[h]
+func (t *handleTable[T]) remove(h uintptr) {
+	if h == 0 {
+		return
 	}
-	return nil
+	idx := int(h&handleIndexMask) - 1
+	g := uint64(h >> handleIndexBits)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	sp := t.slots.Load()
+	if sp == nil || idx < 0 || idx >= len(*sp) {
+		return
+	}
+	slot := (*sp)[idx]
+	if slot.gen.Load() != g {
+		return
+	}
+	slot.gen.Store(g + 1)
+	slot.val.Store(nil)
+	t.free = append(t.free, idx)
+	t.count.Add(-1)
 }
+
+func (t *handleTable[T]) get(h uintptr) *T {
+	if h == 0 {
+		return nil
+	}
+	idx := int(h&handleIndexMask) - 1
+	g := uint64(h >> handleIndexBits)
+	sp := t.slots.Load()
+	if sp == nil || idx < 0 || idx >= len(*sp) {
+		return nil
+	}
+	slot := (*sp)[idx]
+	if slot.gen.Load() != g {
+		return nil
+	}
+	v := slot.val.Load()
+	if slot.gen.Load() != g {
+		return nil
+	}
+	return v
+}
+
+func (t *handleTable[T]) len() int { return int(t.count.Load()) }
 
 // gate admits callbacks while a stream runs. It knows which threads are in a
 // callback, so that a stream can tell when it is stopped from one. A purego

@@ -18,10 +18,8 @@ type tap struct {
 	gate  *gate       // set in synchronous mode: push waits for the sink
 	fail  func(error) // a write failed
 	ended func()      // the sink was closed, after a good start
-	ring  *mix.Ring
-	pkts  [1024]packet
-	put   atomic.Uint64 // packets
-	taken atomic.Uint64
+	ring  *mix.Ring[float32]
+	pkts  *mix.Ring[packet]
 	lost  atomic.Int64 // frames not yet reported with a packet
 
 	wake  chan struct{}
@@ -59,7 +57,8 @@ type packet struct {
 func newTap(s Sink, f Format, g *gate) *tap {
 	return &tap{
 		sink: s, out: f, gate: g,
-		ring: mix.NewRing(rate * f.Channels),
+		ring: mix.NewRing[float32](rate * f.Channels),
+		pkts: mix.NewRing[packet](1024),
 		wake: make(chan struct{}, 1), drain: make(chan struct{}),
 		abort: make(chan struct{}), done: make(chan struct{}),
 		conv:  newConverter(f.Channels, rate, f.SampleRate),
@@ -71,8 +70,7 @@ func newTap(s Sink, f Format, g *gate) *tap {
 func (t *tap) push(c driver.Captured, epoch int) {
 	frames := len(c.Samples) / t.out.Channels
 	gap := c.Gap + t.lost.Load() // only push changes it
-	put := t.put.Load()
-	full := len(c.Samples) > t.ring.Cap()-t.ring.Len() || put-t.taken.Load() == uint64(len(t.pkts))
+	full := len(c.Samples) > t.ring.Cap()-t.ring.Len() || t.pkts.Len() >= t.pkts.Cap()
 	if frames == 0 || full {
 		t.lost.Store(gap + int64(frames))
 		return
@@ -83,18 +81,17 @@ func (t *tap) push(c driver.Captured, epoch int) {
 		p.time = time.Now().Add(-toTime(int64(frames)))
 	}
 	t.ring.Write(c.Samples)
-	t.pkts[put%uint64(len(t.pkts))] = p
-	t.put.Store(put + 1)
+	t.pkts.Push(p)
 	if t.gate != nil {
-		t.sync(put + 1)
+		t.sync()
 	}
 }
 
 // sync waits until the sink has taken everything, in synchronous mode.
-func (t *tap) sync(put uint64) {
+func (t *tap) sync() {
 	signal(t.wake)
 	t.gate.wait(func() bool {
-		return t.taken.Load() == put || isClosed(t.abort) || isClosed(t.drain) || isClosed(t.done)
+		return t.pkts.Len() == 0 || isClosed(t.abort) || isClosed(t.drain) || isClosed(t.done)
 	})
 }
 
@@ -150,11 +147,10 @@ func (t *tap) serve() {
 
 // deliver hands one packet to the sink.
 func (t *tap) deliver() bool {
-	taken := t.taken.Load()
-	if taken == t.put.Load() {
+	p, ok := t.pkts.Peek()
+	if !ok {
 		return false
 	}
-	p := t.pkts[taken%uint64(len(t.pkts))]
 	n := p.frames * t.out.Channels
 	t.buf = slices.Grow(t.buf[:0], n)[:n]
 	t.ring.Read(t.buf)
@@ -176,7 +172,7 @@ func (t *tap) deliver() bool {
 	t.conv.convert(t.buf, t.write)
 	t.in += int64(p.frames)
 
-	t.taken.Store(taken + 1)
+	t.pkts.Discard(1)
 	t.gate.open()
 	return true
 }

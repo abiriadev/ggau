@@ -10,6 +10,73 @@ import (
 // chunk is the most frames mixed in one go.
 const chunk = 480
 
+// cowSlice is a copy-on-write slice read without locks and updated under a
+// caller-held mutex.
+type cowSlice[T comparable] struct {
+	p atomic.Pointer[[]T]
+}
+
+func (c *cowSlice[T]) load() []T {
+	if s := c.p.Load(); s != nil {
+		return *s
+	}
+	return nil
+}
+
+func (c *cowSlice[T]) store(s []T) { c.p.Store(&s) }
+
+func (c *cowSlice[T]) swap(s []T) []T {
+	if old := c.p.Swap(&s); old != nil {
+		return *old
+	}
+	return nil
+}
+
+// add appends v unless it is already present.
+func (c *cowSlice[T]) add(v T) {
+	old := c.load()
+	if slices.Contains(old, v) {
+		return
+	}
+	next := append(old[:len(old):len(old)], v)
+	c.p.Store(&next)
+}
+
+func (c *cowSlice[T]) remove(v T) {
+	old := c.load()
+	if !slices.Contains(old, v) {
+		return
+	}
+	next := slices.DeleteFunc(slices.Clone(old), func(o T) bool { return o == v })
+	c.p.Store(&next)
+}
+
+// filter removes elements for which keep returns false, allocating only if at
+// least one element is dropped.
+func (c *cowSlice[T]) filter(keep func(T) bool) (dropped []T) {
+	old := c.load()
+	drop := false
+	for _, v := range old {
+		if !keep(v) {
+			drop = true
+			break
+		}
+	}
+	if !drop {
+		return nil
+	}
+	next := make([]T, 0, len(old))
+	for _, v := range old {
+		if keep(v) {
+			next = append(next, v)
+		} else {
+			dropped = append(dropped, v)
+		}
+	}
+	c.p.Store(&next)
+	return dropped
+}
+
 // mixer adds players together, in stereo. One goroutine or driver thread at a
 // time calls mix; everything else may be called from anywhere.
 type mixer struct {
@@ -20,9 +87,9 @@ type mixer struct {
 	fed  chan struct{} // set if the mixer wants to hear of new audio
 
 	mu     sync.Mutex
-	all    map[*Player]struct{}     // players with a goroutine
-	closed error                    // why, once it is
-	strips atomic.Pointer[[]*strip] // the first has no bus
+	all    map[*Player]struct{} // players with a goroutine
+	closed error                // why, once it is
+	strips cowSlice[*strip]     // the first has no bus
 
 	flowing atomic.Bool   // a device is consuming audio
 	starts  atomic.Uint64 // grows when a device starts
@@ -39,7 +106,7 @@ type mixer struct {
 // strip holds the players of one mixer that are on one bus.
 type strip struct {
 	bus     *Bus
-	players atomic.Pointer[[]*Player]
+	players cowSlice[*Player]
 	busy    atomic.Bool // something is heard
 	level   meter
 	gain    ramp // mixing side
@@ -50,7 +117,7 @@ func newMixer(sync bool) *mixer {
 	if sync {
 		m.gate = newGate()
 	}
-	m.strips.Store(&[]*strip{newStrip(nil)})
+	m.strips.store([]*strip{newStrip(nil)})
 	f := newFade(1)
 	m.fade.Store(f)
 	m.gain.settle(f)
@@ -58,28 +125,21 @@ func newMixer(sync bool) *mixer {
 }
 
 func newStrip(b *Bus) *strip {
-	s := &strip{bus: b}
-	s.players.Store(&[]*Player{})
-	return s
+	return &strip{bus: b}
 }
 
 // add makes p heard. Adding it again changes nothing.
 func (m *mixer) add(p *Player) {
 	m.mu.Lock()
 	if m.closed == nil {
-		s := m.strip(p.bus)
-		if ps := *s.players.Load(); !slices.Contains(ps, p) {
-			ps = append(ps[:len(ps):len(ps)], p)
-			s.players.Store(&ps)
-		}
+		m.strip(p.bus).players.add(p)
 	}
 	m.mu.Unlock()
 	m.kick()
 }
 
 func (m *mixer) strip(b *Bus) *strip {
-	ss := *m.strips.Load()
-	for _, s := range ss {
+	for _, s := range m.strips.load() {
 		if s.bus == b {
 			return s
 		}
@@ -87,8 +147,7 @@ func (m *mixer) strip(b *Bus) *strip {
 	s := newStrip(b)
 	s.gain.settle(b.fade.Load())
 	b.attach(s)
-	ss = append(ss[:len(ss):len(ss)], s)
-	m.strips.Store(&ss)
+	m.strips.add(s)
 	return s
 }
 
@@ -110,8 +169,8 @@ func (m *mixer) unregister(p *Player) {
 
 // each calls fn for every player that is being mixed.
 func (m *mixer) each(fn func(*Player)) {
-	for _, s := range *m.strips.Load() {
-		for _, p := range *s.players.Load() {
+	for _, s := range m.strips.load() {
+		for _, p := range s.players.load() {
 			fn(p)
 		}
 	}
@@ -126,7 +185,7 @@ func (m *mixer) close(why error) {
 	for p := range m.all {
 		ps = append(ps, p)
 	}
-	ss := *m.strips.Load()
+	ss := m.strips.load()
 	m.mu.Unlock()
 	for _, p := range ps {
 		p.shut(why)
@@ -180,7 +239,7 @@ func (m *mixer) flow(on bool) {
 	if !on {
 		m.busy.Store(false)
 		m.level.clear()
-		for _, s := range *m.strips.Load() {
+		for _, s := range m.strips.load() {
 			s.level.clear()
 			s.busy.Store(false)
 		}
@@ -205,7 +264,7 @@ func (m *mixer) tick() (active, live bool) {
 	lag, _ := m.lag()
 	flowing := m.flowing.Load()
 	drop := false
-	for _, s := range *m.strips.Load() {
+	for _, s := range m.strips.load() {
 		drop = drop || s.unused()
 	}
 	m.each(func(p *Player) {
@@ -229,41 +288,24 @@ func (m *mixer) tick() (active, live bool) {
 func (m *mixer) prune(flowing bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, s := range *m.strips.Load() {
-		old := *s.players.Load()
-		kept := make([]*Player, 0, len(old))
-		for _, p := range old {
-			if !p.silent(flowing) {
-				kept = append(kept, p)
-			}
-		}
-		s.players.Store(&kept)
+	for _, s := range m.strips.load() {
+		s.players.filter(func(p *Player) bool { return !p.silent(flowing) })
 	}
-	ss := *m.strips.Load()
-	if !slices.ContainsFunc(ss, (*strip).unused) {
-		return
+	for _, s := range m.strips.filter(func(s *strip) bool { return !s.unused() }) {
+		s.bus.detach(s)
 	}
-	left := make([]*strip, 0, len(ss))
-	for _, s := range ss {
-		if s.unused() {
-			s.bus.detach(s)
-		} else {
-			left = append(left, s)
-		}
-	}
-	m.strips.Store(&left)
 }
 
 // unused reports whether the strip can go. Its bus gets a new one if needed.
 func (s *strip) unused() bool {
-	return s.bus != nil && !s.busy.Load() && len(*s.players.Load()) == 0
+	return s.bus != nil && !s.busy.Load() && len(s.players.load()) == 0
 }
 
 // starving reports whether a player now being heard lacks n frames, and asks
 // its source for them. Only the mixing goroutine may call it.
 func (m *mixer) starving(n int) (yes bool) {
-	for _, s := range *m.strips.Load() {
-		for _, p := range *s.players.Load() {
+	for _, s := range m.strips.load() {
+		for _, p := range s.players.load() {
 			if p.short(n) {
 				p.signal()
 				yes = true
@@ -288,14 +330,14 @@ func (m *mixer) mixChunk(dst []float32) {
 	at := m.mixed.Load()
 	clear(dst)
 	anyHeard := false
-	for _, s := range *m.strips.Load() {
+	for _, s := range m.strips.load() {
 		out := dst
 		if s.bus != nil {
 			out = m.bus[:len(dst)]
 			clear(out)
 		}
 		busy := false
-		for _, p := range *s.players.Load() {
+		for _, p := range s.players.load() {
 			if p.mix(m, out, at) {
 				busy = true
 			}

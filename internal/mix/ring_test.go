@@ -10,7 +10,7 @@ import (
 
 func TestRingCap(t *testing.T) {
 	for n, want := range map[int]int{-1: 1, 0: 1, 1: 1, 2: 2, 3: 4, 960: 1024, 1024: 1024} {
-		if got := NewRing(n).Cap(); got != want {
+		if got := NewRing[float32](n).Cap(); got != want {
 			t.Errorf("NewRing(%d).Cap() = %d, want %d", n, got, want)
 		}
 	}
@@ -20,7 +20,7 @@ func TestRingCap(t *testing.T) {
 func TestRingModel(t *testing.T) {
 	rnd := rand.New(rand.NewPCG(1, 2))
 	for _, size := range []int{1, 8, 64} {
-		q := NewRing(size)
+		q := NewRing[float32](size)
 		var model []float32
 		next := float32(0)
 		for range 20000 {
@@ -61,7 +61,7 @@ func TestRingModel(t *testing.T) {
 
 func TestRingConcurrent(t *testing.T) {
 	const total = 1 << 18 // exact in float32
-	q := NewRing(256)
+	q := NewRing[float32](256)
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		p := make([]float32, 100)
@@ -100,4 +100,31 @@ func TestRingConcurrent(t *testing.T) {
 		}
 	}
 	wg.Wait()
+}
+
+func TestRingPushPeek(t *testing.T) {
+	q := NewRing[int](4)
+	if _, ok := q.Peek(); ok {
+		t.Fatal("empty ring peek succeeded")
+	}
+	for i := range 4 {
+		if !q.Push(i + 10) {
+			t.Fatalf("push %d failed", i)
+		}
+	}
+	if q.Push(99) {
+		t.Fatal("push succeeded on full ring")
+	}
+	for i := range 4 {
+		v, ok := q.Peek()
+		if !ok || v != i+10 {
+			t.Fatalf("peek %d = (%d, %v)", i, v, ok)
+		}
+		if q.Discard(1) != 1 {
+			t.Fatalf("discard %d failed", i)
+		}
+	}
+	if _, ok := q.Peek(); ok {
+		t.Fatal("drained ring peek succeeded")
+	}
 }

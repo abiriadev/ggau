@@ -129,10 +129,7 @@ func await(t *testing.T, what string, done <-chan struct{}) {
 }
 
 func handleCount() int {
-	if m := handles.m.Load(); m != nil {
-		return len(*m)
-	}
-	return 0
+	return outputHandles.len() + inputHandles.len() + duplexHandles.len() + watcherHandles.len()
 }
 
 func TestDeviceList(t *testing.T) {

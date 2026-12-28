@@ -66,9 +66,10 @@ type Player struct {
 	lastOf   uint64
 	lastLoop uint64
 
-	ctl    atomic.Pointer[control]
-	seg    atomic.Pointer[segment]
-	length atomic.Int64 // source frames, or -1
+	ctl     atomic.Pointer[control]
+	seg     atomic.Pointer[segment] // first segment of the current gen
+	fillSeg atomic.Pointer[segment] // segment currently being filled (may follow seg when looping)
+	length  atomic.Int64            // source frames, or -1
 	demand atomic.Int64 // frames a synchronous mixer waits for
 	loop   atomic.Bool
 

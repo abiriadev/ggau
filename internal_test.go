@@ -97,7 +97,7 @@ func TestCallbacksDoNotAllocate(t *testing.T) {
 		newRecorder(e, nil, Format{SampleRate: rate, Channels: 1}),
 		newRecorder(e, nil, Format{SampleRate: 16000, Channels: 1}),
 	}
-	s.recs.Store(&recs)
+	s.recs.store(recs)
 	in := driver.Captured{Samples: make([]float32, 512), Time: time.Now(), Gap: 1}
 	if a := testing.AllocsPerRun(200, func() { // overflows on the way
 		s.muted.Store(n%7 < 3)
@@ -177,7 +177,7 @@ func TestBusesAreForgotten(t *testing.T) {
 	play(bus)
 	bus.FadeTo(0.5, time.Minute)
 	rest()
-	if n := len(*m.strips.Load()); n != 1 {
+	if n := len(m.strips.load()); n != 1 {
 		t.Fatalf("%d strips are left", n)
 	}
 	if len(bus.strips) != 0 || bus.Level() != (Level{}) {
@@ -194,7 +194,6 @@ func TestBusesAreForgotten(t *testing.T) {
 func TestNothingOldAfterStop(t *testing.T) {
 	s := &Session{mixer: newMixer(false)}
 	s.mixer.fed = make(chan struct{}, 1)
-	s.recs.Store(&[]*Recorder{})
 	s.out.init()
 	quit := make(chan struct{})
 	mixing := make(chan struct{})
