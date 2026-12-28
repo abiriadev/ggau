@@ -1,0 +1,342 @@
+// Package peaks keeps the minimum, maximum and RMS of audio at several
+// resolutions, for drawing waveforms at any zoom.
+//
+// Build fills a Peaks from a file in the background. For a recording, New
+// returns a Peaks that is itself the ggau.Sink. Either way it can be drawn
+// while it grows.
+package peaks
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"sync/atomic"
+
+	"github.com/ironpark/ggau"
+	"github.com/ironpark/ggau/internal/driver"
+)
+
+// DefaultResolution is the number of frames in the finest bucket unless
+// Config says otherwise, about 11 ms at 48 kHz.
+const DefaultResolution = 512
+
+// Mix, as a channel number, stands for all channels together.
+const Mix = -1
+
+const (
+	factor    = 4 // buckets of one level in a bucket of the next
+	levels    = 12
+	chunkSize = 1024 // buckets
+	maxRes    = 1 << 16
+)
+
+// Config sets up a Peaks. The zero value is ready to use.
+type Config struct {
+	// Resolution is the number of frames in the finest bucket, up to 65536.
+	// Memory grows as it shrinks. Zero means DefaultResolution.
+	Resolution int
+}
+
+// Peak describes a stretch of audio. Values are limited to [-1, 1].
+type Peak struct {
+	Min, Max, RMS float32
+}
+
+// Peaks is a growing overview of one piece of audio. The Sink methods, Start,
+// WriteBlock and Close, belong to one goroutine; all others may be called at
+// any time from any goroutine and never wait for the writer or delay it.
+type Peaks struct {
+	res    int
+	format atomic.Pointer[ggau.Format]
+	frames atomic.Int64
+	closed atomic.Bool
+	level  [levels]level
+
+	acc  [2]sum // the bucket being filled, per channel
+	have int    // frames in acc
+}
+
+var _ ggau.Sink = (*Peaks)(nil)
+
+// bucket is a Peak in 6 bytes.
+type bucket struct {
+	min, max int16
+	rms      uint16
+}
+
+// level is an append-only list. Buckets below n never change, so readers need
+// no lock.
+type level struct {
+	n      atomic.Int64 // buckets, each with one entry per channel
+	chunks atomic.Pointer[[][]bucket]
+}
+
+func (l *level) at(i int64, ch, c int) bucket {
+	return (*l.chunks.Load())[i/chunkSize][int(i%chunkSize)*ch+c]
+}
+
+func (l *level) add(b []bucket) {
+	n, ch := l.n.Load(), len(b)
+	if n%chunkSize == 0 {
+		var list [][]bucket
+		if p := l.chunks.Load(); p != nil {
+			list = *p
+		}
+		// Appending in place is safe: readers do not look past their own length.
+		list = append(list, make([]bucket, chunkSize*ch))
+		l.chunks.Store(&list)
+	}
+	copy((*l.chunks.Load())[n/chunkSize][int(n%chunkSize)*ch:], b)
+	l.n.Store(n + 1)
+}
+
+// sum gathers the values of a bucket.
+type sum struct {
+	min, max float32
+	power    float64 // sum of squares
+}
+
+func (s *sum) add(v float32) {
+	if v != v {
+		return
+	}
+	if v < s.min {
+		s.min = v
+	}
+	if v > s.max {
+		s.max = v
+	}
+	s.power += float64(v) * float64(v)
+}
+
+var empty = sum{min: math.MaxFloat32, max: -math.MaxFloat32}
+
+func (s *sum) bucket(frames int) bucket {
+	if s.min > s.max { // nothing but NaN
+		return bucket{}
+	}
+	rms := math.Sqrt(s.power / float64(frames))
+	// Outward, so that a quiet sound never looks like silence.
+	return bucket{
+		min: int16(math.Floor(limit(s.min) * math.MaxInt16)),
+		max: int16(math.Ceil(limit(s.max) * math.MaxInt16)),
+		rms: uint16(math.Round(min(1, rms) * math.MaxUint16)),
+	}
+}
+
+func limit(v float32) float64 { return float64(max(-1, min(1, v))) }
+
+// New returns an empty Peaks, to be used as the Sink of a recording.
+func New(cfg Config) *Peaks {
+	p := &Peaks{res: cfg.Resolution}
+	if p.res == 0 {
+		p.res = DefaultResolution
+	}
+	p.acc = [2]sum{empty, empty}
+	return p
+}
+
+// Start implements ggau.Sink.
+func (p *Peaks) Start(f ggau.Format) error {
+	switch {
+	case p.closed.Load():
+		return fmt.Errorf("peaks: %w", driver.ErrClosed)
+	case p.format.Load() != nil:
+		return errors.New("peaks: already started")
+	case f.Channels < 1 || f.Channels > 2 || f.SampleRate < 1:
+		return fmt.Errorf("peaks: %d channels at %d Hz: %w", f.Channels, f.SampleRate, driver.ErrUnsupported)
+	case p.res < 1 || p.res > maxRes:
+		return fmt.Errorf("peaks: resolution of %d frames is out of range", p.res)
+	}
+	p.format.Store(&f)
+	return nil
+}
+
+// WriteBlock implements ggau.Sink. Lost frames count as silence, which keeps
+// the time line right.
+func (p *Peaks) WriteBlock(b ggau.Block) error {
+	f := p.format.Load()
+	if f == nil || p.closed.Load() {
+		return fmt.Errorf("peaks: %w", driver.ErrClosed)
+	}
+	if b.Gap > 0 {
+		p.silence(b.Gap, f.Channels)
+	}
+	p.append(b.Samples, f.Channels)
+	return nil
+}
+
+// Close implements ggau.Sink. It adds the last, partly filled bucket.
+func (p *Peaks) Close() error {
+	if f := p.format.Load(); f != nil && !p.closed.Load() && p.have > 0 {
+		p.flush(f.Channels)
+	}
+	p.closed.Store(true)
+	return nil
+}
+
+func (p *Peaks) append(s []float32, ch int) {
+	for len(s) >= ch {
+		n := min(p.res-p.have, len(s)/ch)
+		part := s[:n*ch]
+		if ch == 1 {
+			a := p.acc[0]
+			for _, v := range part {
+				a.add(v)
+			}
+			p.acc[0] = a
+		} else {
+			a, b := p.acc[0], p.acc[1]
+			for i := 0; i+1 < len(part); i += 2 {
+				a.add(part[i])
+				b.add(part[i+1])
+			}
+			p.acc[0], p.acc[1] = a, b
+		}
+		s = s[n*ch:]
+		if p.have += n; p.have == p.res {
+			p.flush(ch)
+		}
+	}
+}
+
+func (p *Peaks) silence(frames int64, ch int) {
+	for frames > 0 {
+		n := min(int64(p.res-p.have), frames)
+		for c := range ch {
+			p.acc[c].add(0)
+		}
+		frames -= n
+		if p.have += int(n); p.have == p.res {
+			p.flush(ch)
+		}
+	}
+}
+
+func (p *Peaks) flush(ch int) {
+	var b [2]bucket
+	for c := range ch {
+		b[c] = p.acc[c].bucket(p.have)
+		p.acc[c] = empty
+	}
+	frames := p.frames.Load() + int64(p.have)
+	p.put(b[:ch], p.have == p.res)
+	p.have = 0
+	p.frames.Store(frames)
+}
+
+// put adds a bucket to the finest level and those it completes above.
+func (p *Peaks) put(b []bucket, whole bool) {
+	p.level[0].add(b)
+	if !whole {
+		return // only the last bucket is partial, and it has no parent
+	}
+	for l := 1; l < levels && p.level[l-1].n.Load()%factor == 0; l++ {
+		below := &p.level[l-1]
+		first := below.n.Load() - factor
+		var up [2]bucket
+		for c := range b {
+			var t total
+			for i := range int64(factor) {
+				t.add(below.at(first+i, len(b), c), 1)
+			}
+			up[c] = bucket{t.min, t.max, uint16(math.Round(math.Sqrt(t.power / t.weight)))}
+		}
+		p.level[l].add(up[:len(b)])
+	}
+}
+
+// total combines buckets.
+type total struct {
+	min, max      int16
+	power, weight float64
+}
+
+func (t *total) add(b bucket, weight float64) {
+	if t.weight == 0 {
+		t.min, t.max = b.min, b.max
+	}
+	t.min, t.max = min(t.min, b.min), max(t.max, b.max)
+	t.power += float64(b.rms) * float64(b.rms) * weight
+	t.weight += weight
+}
+
+func (t *total) peak() Peak {
+	if t.weight == 0 {
+		return Peak{}
+	}
+	return Peak{
+		Min: float32(t.min) / math.MaxInt16,
+		Max: float32(t.max) / math.MaxInt16,
+		RMS: float32(math.Sqrt(t.power/t.weight) / math.MaxUint16),
+	}
+}
+
+// Format is the audio's format, or the zero Format before Start.
+func (p *Peaks) Format() ggau.Format {
+	if f := p.format.Load(); f != nil {
+		return *f
+	}
+	return ggau.Format{}
+}
+
+// Resolution is the number of frames in the finest bucket.
+func (p *Peaks) Resolution() int { return p.res }
+
+// Frames is the length covered so far. It grows by whole buckets until Close.
+func (p *Peaks) Frames() int64 { return p.frames.Load() }
+
+// Done reports whether the Peaks is complete and will not grow any more.
+func (p *Peaks) Done() bool { return p.closed.Load() }
+
+// Read divides the frames from from up to to into len(dst) columns of equal
+// width and fills in the peak of each, for one channel or for Mix. A bucket on
+// the edge of two columns goes to the right one only, so no peak is drawn
+// twice; columns narrower than a bucket repeat it. Columns outside the audio are zero. The
+// cost depends on the number of columns and hardly on the range.
+func (p *Peaks) Read(dst []Peak, channel int, from, to int64) {
+	clear(dst)
+	frames := p.frames.Load() // before the format and the buckets it promises
+	ch := p.Format().Channels
+	if channel < Mix || channel >= ch || to <= from || frames == 0 {
+		return
+	}
+	first, last := channel, channel
+	if channel == Mix {
+		first, last = 0, ch-1
+	}
+	width := float64(to) - float64(from)
+	edge := func(i int) float64 { return float64(from) + width*float64(i)/float64(len(dst)) }
+	count := (frames + int64(p.res) - 1) / int64(p.res)
+	for i := range dst {
+		a, b := edge(i), edge(i+1)
+		if b <= 0 || a >= float64(frames) {
+			continue
+		}
+		lo := int64(max(0, a)) / int64(p.res)
+		hi := int64(min(b, float64(frames))) / int64(p.res)
+		if b >= float64(frames) {
+			hi = count
+		}
+		var t total
+		for c := first; c <= last; c++ {
+			p.gather(&t, lo, min(max(hi, lo+1), count), frames, ch, c)
+		}
+		dst[i] = t.peak()
+	}
+}
+
+// gather adds up the finest buckets from lo up to hi, taking the largest
+// buckets that fit.
+func (p *Peaks) gather(t *total, lo, hi, frames int64, ch, c int) {
+	for lo < hi {
+		l, span := 0, int64(1)
+		for l+1 < levels && lo%(span*factor) == 0 && lo+span*factor <= hi && lo/(span*factor) < p.level[l+1].n.Load() {
+			l++
+			span *= factor
+		}
+		weight := min(span*int64(p.res), frames-lo*int64(p.res))
+		t.add(p.level[l].at(lo/span, ch, c), float64(weight))
+		lo += span
+	}
+}
