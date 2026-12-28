@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -240,6 +241,34 @@ func TestTrim(t *testing.T) {
 		if apart(readAll(t, r, 4096), got[2*5000:]) != 0 {
 			t.Errorf("%s: a seek is off", name)
 		}
+	}
+}
+
+// iTunes tells the times of HE-AAC at the half or the whole rate.
+func TestTrimHE(t *testing.T) {
+	for _, units := range []int{1, 2, 3, 9} {
+		f := heFilm(t)
+		f.units = f.units[:units]
+		raw := readAll(t, open(t, bytes.NewReader(f.bytes())), 4096)
+		if len(raw) != 2*2048*units {
+			t.Fatalf("%d units: %d frames", units, len(raw)/2)
+		}
+		const delay, padding = 200, 100
+		for k := 1; k <= 2; k++ {
+			all := 2048 * units / k
+			f.tag = fmt.Sprintf(" 00000000 %08X %08X %016X 00000000", delay, padding, all-delay-padding)
+			got := readAll(t, open(t, bytes.NewReader(f.bytes())), 4096)
+			if apart(got, raw[2*k*delay:2*k*(all-padding)]) != 0 {
+				t.Errorf("%d units at 1/%d of the rate: %d frames, want %d", units, k, len(got)/2, k*(all-delay-padding))
+			}
+		}
+	}
+	// AAC-LC has no half rate, whatever would fit.
+	f := stereoFilm(t)
+	f.units = f.units[:2]
+	f.tag = " 0 0 0 400"
+	if n, _ := open(t, bytes.NewReader(f.bytes())).Frames(); n != 1024 {
+		t.Errorf("AAC-LC: %d frames", n)
 	}
 }
 
@@ -551,7 +580,7 @@ func TestErrors(t *testing.T) {
 		"many same units": {bytes.NewReader(change(t, data, "stsz", 4, slices.Concat(u32(1), u32(math.MaxUint32))...)), aac.ErrInvalid},
 		"fragments":       {bytes.NewReader(film{config: []byte{0x12, 0x10}, rate: 44100, unit: 1024, mvex: true}.bytes()), aac.ErrUnsupported},
 		"more fragments":  {bytes.NewReader(fragmented.bytes()), aac.ErrUnsupported},
-		"compact sizes":   {bytes.NewReader(change(t, change(t, data, "stsz", -4, []byte("stz2")...), "stsc", 0, 0)), aac.ErrUnsupported},
+		"compact sizes":   {bytes.NewReader(change(t, data, "stsz", -4, []byte("stz2")...)), aac.ErrUnsupported},
 		"two formats":     {bytes.NewReader(two.bytes()), aac.ErrUnsupported},
 		"encrypted":       {bytes.NewReader(encrypted.bytes()), aac.ErrUnsupported},
 		"a rate too low":  {bytes.NewReader(film{config: explicitRate(500), rate: 500, unit: 1024, units: [][]byte{quiet(false)}}.bytes()), aac.ErrUnsupported},
