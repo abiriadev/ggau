@@ -144,7 +144,7 @@ func (d *Denoiser) WriteBlock(b ggau.Block) error {
 	d.last = b
 	frames := len(x) / d.format.Channels
 	d.end = b.Frame + int64(frames)
-	for len(x) > 0 {
+	for frames > 0 {
 		n := min(frames, d.hop-d.filled)
 		for c := range d.channels {
 			in := d.channels[c].in[d.filled:][:n]
