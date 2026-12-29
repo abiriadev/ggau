@@ -279,6 +279,10 @@ func (d *Denoiser) Close() error {
 	if d.began && !d.failed {
 		err = d.finish()
 	}
+	if d.gap > 0 && !d.failed && err == nil {
+		// Nothing came after it.
+		err = d.next.WriteBlock(ggau.Block{Frame: d.at, Gap: d.gap, Epoch: d.epoch})
+	}
 	d.speech.Store(0)
 	if d.next == nil {
 		return err
