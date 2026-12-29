@@ -378,6 +378,9 @@ func (c *capturer) open(e *iEnumerator, event windows.Handle) error {
 		cfg.flags = streamLoopback
 	}
 	if c.client, err = openClient(d, cfg); err != nil {
+		if c.loopback {
+			err = outputError(err) // it is an output that was opened
+		}
 		return err
 	}
 	if err := c.client.setEvent(event); err != nil {
