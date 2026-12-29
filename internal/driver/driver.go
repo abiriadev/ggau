@@ -102,6 +102,9 @@ type OutputConfig struct {
 
 type InputConfig struct {
 	DeviceID string // empty for the default device
+	// Loopback records what an output device plays. DeviceID is that of the
+	// output then. A driver that cannot do it returns ErrUnsupported.
+	Loopback bool
 	Channels int
 	Capture  CaptureFunc
 	OnLost   LostFunc

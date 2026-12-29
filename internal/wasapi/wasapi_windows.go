@@ -80,24 +80,19 @@ func (b *backend) OpenOutput(ctx context.Context, cfg driver.OutputConfig) (driv
 }
 
 func (b *backend) OpenInput(ctx context.Context, cfg driver.InputConfig) (driver.Stream, error) {
-	return b.openInput(ctx, cfg, false)
-}
-
-// openInput records what the output device plays if loopback is set.
-func (b *backend) openInput(ctx context.Context, cfg driver.InputConfig, loopback bool) (driver.Stream, error) {
 	if err := checkChannels(cfg.Channels); err != nil {
 		return nil, err
 	}
 	flow := flowCapture
-	if loopback {
+	if cfg.Loopback {
 		flow = flowRender
 	}
 	return b.openStream(ctx, newUnit(nil, &capturer{
 		role: role{flow, roleConsole}, want: cfg.DeviceID,
 		channels: cfg.Channels,
 		category: categoryOther,
-		raw:      !loopback,
-		loopback: loopback,
+		raw:      !cfg.Loopback,
+		loopback: cfg.Loopback,
 		capture:  cfg.Capture,
 	}), cfg.OnLost)
 }

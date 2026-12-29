@@ -136,6 +136,9 @@ func (b *backend) OpenOutput(ctx context.Context, cfg driver.OutputConfig) (driv
 }
 
 func (b *backend) OpenInput(ctx context.Context, cfg driver.InputConfig) (driver.Stream, error) {
+	if cfg.Loopback {
+		return nil, fmt.Errorf("webaudio: recording what is played: %w", driver.ErrUnsupported)
+	}
 	if err := b.ready(ctx); err != nil {
 		return nil, err
 	}
