@@ -18,6 +18,10 @@ import (
 // is not promised.
 const idleCheck = 500 // milliseconds
 
+// loopbackCheck is that for a loopback, which gets no events before Windows 10
+// version 1703 and must be read before its buffer is full.
+const loopbackCheck = 50 // milliseconds
+
 // unit is the device of a stream: an output, an input or both, serviced by the
 // one thread that opened them.
 type unit struct {
@@ -201,6 +205,9 @@ func (u *unit) stop() error {
 
 func (u *unit) wait(running bool) error {
 	n, timeout := u.count, uint32(idleCheck)
+	if u.in != nil && u.in.loopback {
+		timeout = loopbackCheck
+	}
 	if !running {
 		n, timeout = 1, windows.INFINITE
 	}
