@@ -37,6 +37,7 @@ type mp4 struct {
 	config  aac.Config
 	offsets []int64
 	sizes   []uint32
+	told    int64 // how many units there were before the file was cut off
 	at      int64 // the next unit
 	unit    []byte
 
@@ -413,8 +414,13 @@ func (f *mp4) readTables(stbl []byte, base, end int64) error {
 			break
 		}
 	}
+	f.told = int64(len(f.sizes))
 	for len(f.sizes) > 0 && f.offsets[len(f.sizes)-1]+int64(f.sizes[len(f.sizes)-1]) > end {
 		f.offsets, f.sizes = f.offsets[:len(f.sizes)-1], f.sizes[:len(f.sizes)-1]
+	}
+
+	if f.told > int64(len(f.sizes)) {
+		f.told = int64(binary.BigEndian.Uint32(stsz[8:]))
 	}
 
 	left := uint32(len(f.sizes))
@@ -499,9 +505,10 @@ func (f *mp4) span(rate int, size int64) (first, end int64) {
 		if rate == f.config.SampleRate {
 			scales = scales[1:]
 		}
+		told := f.told * size
 		for _, k := range scales {
-			if sum := k * (g[0] + g[1] + g[2]); sum <= all && sum > all-2*size {
-				return k * g[0], k * (g[0] + g[2])
+			if sum := k * (g[0] + g[1] + g[2]); sum <= told && sum > told-2*size && k*g[0] < all {
+				return k * g[0], min(k*(g[0]+g[2]), all)
 			}
 		}
 	}

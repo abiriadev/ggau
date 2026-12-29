@@ -83,6 +83,7 @@ type film struct {
 	stsc    []byte
 	elst    []byte
 	mvex    bool
+	front   bool   // the index is before the audio
 	tag     string // iTunSMPB
 }
 
@@ -148,7 +149,15 @@ func (f film) bytes() []byte {
 			box("mean", u32(0), []byte("com.apple.iTunes")), box("name", u32(0), []byte("iTunSMPB")),
 			box("data", u32(1), u32(0), []byte(f.tag)))))))
 	}
-	return slices.Concat(head, box("mdat", audio), box("moov", movie...))
+	index := box("moov", movie...)
+	if f.front {
+		if f.stco == nil {
+			f.stco = slices.Concat(u32(0), u32(1), u32(at+uint32(len(index))))
+			return f.bytes()
+		}
+		return slices.Concat(head, index, box("mdat", audio))
+	}
+	return slices.Concat(head, box("mdat", audio), index)
 }
 
 // stereoFilm has the units of stereo.aac, and heFilm those of he.aac.

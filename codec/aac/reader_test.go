@@ -244,6 +244,28 @@ func TestTrim(t *testing.T) {
 	}
 }
 
+// Where the end of the file is missing, iTunes' tag still tells the start.
+func TestTrimCut(t *testing.T) {
+	for name, f := range map[string]film{"AAC-LC": stereoFilm(t), "HE-AAC": heFilm(t)} {
+		k := 1
+		if name == "HE-AAC" {
+			k = 2 // it is told at half the rate
+		}
+		all := len(f.units) * 1024
+		f.tag = fmt.Sprintf(" 0 840 64 %X 0", all-0x840-0x64)
+		f.front = true
+		data := f.bytes()
+		whole := readAll(t, open(t, bytes.NewReader(data)), 4096)
+		if len(whole) != 2*k*(all-0x840-0x64) {
+			t.Fatalf("%s: %d frames", name, len(whole)/2)
+		}
+		cut := readAll(t, open(t, bytes.NewReader(data[:len(data)-1000])), 4096)
+		if len(cut) >= len(whole) || len(cut) == 0 || apart(cut, whole[:len(cut)]) != 0 {
+			t.Errorf("%s: %d frames of %d, or others", name, len(cut)/2, len(whole)/2)
+		}
+	}
+}
+
 // iTunes tells the times of HE-AAC at the half or the whole rate.
 func TestTrimHE(t *testing.T) {
 	for _, units := range []int{1, 2, 3, 9} {
