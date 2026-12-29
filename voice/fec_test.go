@@ -166,6 +166,64 @@ func (c *copying) recover(dst []float32, p []byte) error {
 	return nil
 }
 
+func TestCopies(t *testing.T) {
+	const ms20 = 20 * time.Millisecond
+	// Each case tells of the packets which are lost, how much later than the
+	// packet before one starts besides its length, and whether it has a copy.
+	for name, tc := range map[string]struct {
+		size  int
+		lost  func(k int) bool
+		pause func(k int) int
+		all   bool // whether each loss can be made up for
+	}{
+		"one":           {frameSize, func(k int) bool { return k%10 == 3 }, nil, true},
+		"after a pause": {frameSize, func(k int) bool { return k%40 == 0 }, func(k int) int { return max(0, 1-k%40) * 20 * frameSize }, true},
+		"two":           {frameSize, func(k int) bool { return k%11 < 2 }, nil, false},
+		"two short":     {frameSize / 2, func(k int) bool { return k%11 < 2 }, nil, false},
+		"no loss, but the time skips": {frameSize, func(int) bool { return false }, func(k int) int {
+			return max(0, 1-k%8) * frameSize
+		}, true},
+	} {
+		c := &copying{size: tc.size}
+		r := newReceiver(ReceiverConfig{MinDelay: 60 * time.Millisecond}, c)
+		buf := make([]float32, frameSize/2)
+		ts, now := 0, 0
+		lost := 0
+		for k := range 3000 {
+			if tc.pause != nil && k > 0 {
+				ts += tc.pause(k)
+			}
+			for ; now < ts; now += len(buf) {
+				if _, err := r.ReadFrames(t.Context(), buf); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if k > 0 && tc.lost(k) {
+				lost++
+			} else {
+				r.Push(c.packet(k, ts, true), time.Unix(0, int64(ts)*int64(ms20)/frameSize))
+			}
+			ts += tc.size
+		}
+		s := r.Stats()
+		want := lost
+		if !tc.all {
+			want = lost / 2
+		}
+		if s.Recovered < int64(want)-2 || s.Recovered > int64(want)+1 || s.Lost < int64(lost)-2 || s.Lost > int64(lost) {
+			t.Errorf("%s: %d lost, %d of them made up for, want %d and %d", name, s.Lost, s.Recovered, lost, want)
+		}
+		seen := map[int64]bool{}
+		for _, at := range c.played {
+			if seen[at] {
+				t.Errorf("%s: %d was played twice", name, at)
+				break
+			}
+			seen[at] = true
+		}
+	}
+}
+
 // A packet that comes after its copy was played is late.
 func TestLateAfterCopy(t *testing.T) {
 	c := &copying{size: frameSize}
