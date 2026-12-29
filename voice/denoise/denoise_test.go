@@ -484,4 +484,15 @@ func TestEmptyGap(t *testing.T) {
 	if want := []ggau.Gap{{Frame: 1000, Frames: 300}}; !slices.Equal(s.gaps, want) {
 		t.Errorf("gaps %v, want %v", s.gaps, want)
 	}
+
+	// Also at the end.
+	s = &sink{t: t}
+	d = New(s)
+	check(t, d.Start(ggau.Format{SampleRate: rate, Channels: 1}))
+	check(t, d.WriteBlock(ggau.Block{Samples: x}))
+	check(t, d.WriteBlock(ggau.Block{Frame: 1100, Gap: 100, Epoch: 1}))
+	check(t, d.Close())
+	if want := []ggau.Gap{{Frame: 1000, Frames: 100, Epoch: 1}}; !slices.Equal(s.gaps, want) || len(s.samples) != len(x) {
+		t.Errorf("gaps %v, want %v, and %d samples", s.gaps, want, len(s.samples))
+	}
 }
