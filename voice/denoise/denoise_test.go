@@ -380,3 +380,18 @@ func TestSpeechGoesStale(t *testing.T) {
 		}
 	})
 }
+
+// A gap that comes with no samples counts too.
+func TestEmptyGap(t *testing.T) {
+	s := &sink{t: t}
+	d := New(s)
+	check(t, d.Start(ggau.Format{SampleRate: rate, Channels: 1}))
+	x := noise(1000, 0.1)
+	check(t, d.WriteBlock(ggau.Block{Samples: x}))
+	check(t, d.WriteBlock(ggau.Block{Frame: 1100, Gap: 100}))
+	check(t, d.WriteBlock(ggau.Block{Samples: x, Frame: 1300, Gap: 200}))
+	check(t, d.Close())
+	if want := []ggau.Gap{{Frame: 1000, Frames: 300}}; !slices.Equal(s.gaps, want) {
+		t.Errorf("gaps %v, want %v", s.gaps, want)
+	}
+}

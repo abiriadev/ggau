@@ -123,7 +123,8 @@ func (d *Denoiser) WriteBlock(b ggau.Block) error {
 	}
 	if !d.began {
 		d.began = true
-		d.at, d.gap, d.skip = b.Frame, b.Gap, d.delay
+		d.at, d.skip = b.Frame, d.delay
+		d.gap += b.Gap // one may wait from a block without samples
 	}
 	x := b.Samples
 	b.Samples = nil
