@@ -558,6 +558,7 @@ func (r *Receiver) recover(s *slot, missing int64) []float32 {
 		return nil
 	}
 	bound(x)
+	r.pass(s.seq) // if the packet itself still comes, it is late
 	r.join(x)
 	r.run = 0
 	r.cursor += missing
