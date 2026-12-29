@@ -293,6 +293,12 @@ func TestErrors(t *testing.T) {
 			t.Errorf("%d Hz: %v", hz, err)
 		}
 	}
+	if err := d.Start(ggau.Format{SampleRate: rate}); !errors.Is(err, ggau.ErrUnsupported) {
+		t.Errorf("no channels: %v", err)
+	}
+	if d.WriteBlock(ggau.Block{Samples: make([]float32, 480)}) == nil {
+		t.Error("a block is taken before the start")
+	}
 	check(t, d.Close())
 	if s.closes != 1 {
 		t.Errorf("closed %d times", s.closes)
