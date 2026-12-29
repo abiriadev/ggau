@@ -26,6 +26,9 @@ import (
 // The network is trained on samples of this size.
 const fullScale = 32768
 
+// staleAfter is how long Speech holds when no more audio comes.
+const staleAfter = 500 * time.Millisecond
+
 var weights = sync.OnceValues(model.Load)
 
 // Denoiser is a [ggau.Sink] that passes on what it gets without the noise. The
@@ -35,6 +38,8 @@ type Denoiser struct {
 	next   ggau.Sink
 	off    atomic.Bool
 	speech atomic.Uint32 // float32 bits
+	heard  atomic.Int64  // when speech was set, since origin
+	origin time.Time
 
 	format   ggau.Format
 	channels []channel
@@ -64,7 +69,7 @@ type channel struct {
 
 // New returns a Denoiser that writes to next and closes it.
 func New(next ggau.Sink) *Denoiser {
-	return &Denoiser{next: next, mix: 1}
+	return &Denoiser{next: next, mix: 1, origin: time.Now()}
 }
 
 // SetEnabled turns the noise reduction on, as it is at first, or off. It may be
@@ -74,7 +79,11 @@ func (d *Denoiser) SetEnabled(on bool) { d.off.Store(!on) }
 
 // Speech is how likely somebody is speaking right now, from 0 to 1. It also
 // works while the noise reduction is off, and may be called from any goroutine.
+// It is 0 when no audio has come for half a second.
 func (d *Denoiser) Speech() float64 {
+	if time.Since(d.origin)-time.Duration(d.heard.Load()) > staleAfter {
+		return 0
+	}
 	return float64(math.Float32frombits(d.speech.Load()))
 }
 
@@ -184,6 +193,7 @@ func (d *Denoiser) process() error {
 	}
 	d.mix, d.filled = target, 0
 	d.speech.Store(math.Float32bits(speech))
+	d.heard.Store(int64(time.Since(d.origin)))
 
 	skip := min(d.skip, d.hop)
 	d.skip -= skip
