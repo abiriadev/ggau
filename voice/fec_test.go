@@ -1,0 +1,128 @@
+package voice
+
+import (
+	"encoding/binary"
+	"math"
+	"os"
+	"testing"
+	"time"
+)
+
+// redundant are packets of speech from libopus, most of which have a copy of
+// the one before them.
+func redundant(t testing.TB) (ps []Packet) {
+	t.Helper()
+	b, err := os.ReadFile("testdata/fec.pkt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for len(b) > 2 {
+		n := 2 + int(binary.BigEndian.Uint16(b))
+		ps = append(ps, Packet{Payload: b[2:n]})
+		b = b[n:]
+	}
+	return ps
+}
+
+// far is the distance between the levels of two sounds in stretches of 5 ms,
+// against the first one. It does not care about the phase, which a copy of
+// lower quality does not keep.
+func far(a, b []float32) float64 {
+	var d, s float64
+	for ; len(a) >= 240 && len(b) >= 240; a, b = a[240:], b[240:] {
+		x, y := rms(a[:240]), rms(b[:240])
+		d += (x - y) * (x - y)
+		s += x * x
+	}
+	return math.Sqrt(d / s)
+}
+
+func TestRecover(t *testing.T) {
+	ps := redundant(t)
+	play := func(channels int, copies, lose bool) ([]float32, Stats) {
+		r := NewReceiver(ReceiverConfig{MinDelay: 45 * time.Millisecond, Channels: channels})
+		buf := make([]float32, frameSize/2*channels)
+		var out []float32
+		for i := range 2 * 600 {
+			if k := i / 2; i%2 == 0 && !(lose && k > 100 && k%7 == 3) {
+				p := ps[k%len(ps)]
+				p.Sequence, p.Timestamp = uint16(k), uint32(k*frameSize)
+				r.Push(p, time.Unix(0, int64(i)*10e6))
+				if !copies {
+					r.slots[k%slots].copied = false
+				}
+			}
+			if _, err := r.ReadFrames(t.Context(), buf); err != nil {
+				t.Fatal(err)
+			}
+			for j := 0; j < len(buf); j += channels {
+				if buf[j] != buf[j+channels-1] {
+					t.Fatal("the channels differ")
+				}
+				out = append(out, buf[j])
+			}
+		}
+		return out[sampleRate*2:], r.Stats()
+	}
+	for _, ch := range []int{1, 2} {
+		want, clean := play(ch, true, false)
+		if clean.Recovered != 0 || clean.Lost != 0 {
+			t.Fatalf("without losses: %+v", clean)
+		}
+		without, s := play(ch, false, true)
+		with, f := play(ch, true, true)
+		if s.Recovered != 0 || f.Recovered < f.Lost/3 || f.Concealed >= s.Concealed {
+			t.Errorf("%d of %d recovered, %v invented, %v without copies", f.Recovered, f.Lost, f.Concealed, s.Concealed)
+		}
+		a, b := far(want, with), far(want, without)
+		t.Logf("%d channels: %d of %d recovered, %.3f off, %.3f without copies", ch, f.Recovered, f.Lost, a, b)
+		if a > 0.7*b {
+			t.Errorf("%.3f off, %.3f without copies", a, b)
+		}
+	}
+}
+
+// The delay only grows for copies if packets are lost and have them.
+func TestWaitForCopies(t *testing.T) {
+	ps := redundant(t)
+	for name, tc := range map[string]struct {
+		copies, lose bool
+		wait         bool
+	}{
+		"no losses": {true, false, false},
+		"no copies": {false, true, false},
+		"both":      {true, true, true},
+	} {
+		in := ps
+		if !tc.copies {
+			in = opusPackets(t, speech(3*sampleRate), 0)
+		}
+		r := NewReceiver(ReceiverConfig{})
+		buf := make([]float32, frameSize/2)
+		run := func(from, to int, lose bool) {
+			for k := from; k < to; k++ {
+				if !lose || k%10 != 3 {
+					p := in[k%len(in)]
+					p.Sequence, p.Timestamp = uint16(k), uint32(k*frameSize)
+					r.Push(p, time.Unix(0, int64(k)*20e6))
+				}
+				for range 2 {
+					if _, err := r.ReadFrames(t.Context(), buf); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+		run(0, 1000, false)
+		before := r.Stats().Target
+		run(1000, 3000, tc.lose)
+		s := r.Stats()
+		if grown := s.Target-before > 15*time.Millisecond; grown != tc.wait || (s.Recovered > 40) != tc.wait {
+			t.Errorf("%s: the target went from %v to %v, %d of %d recovered", name, before, s.Target, s.Recovered, s.Lost)
+		}
+		run(3000, 4500, false)
+		if s := r.Stats(); s.Target-before > 5*time.Millisecond {
+			t.Errorf("%s: the target stays at %v after the losses", name, s.Target)
+		}
+	}
+}

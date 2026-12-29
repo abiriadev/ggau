@@ -35,6 +35,8 @@ type Stats struct {
 	Invalid   int64 // malformed packets
 	Underruns int64 // times playback ran out of packets, also when the talker stopped
 
+	Recovered int64 // lost packets of which the next one had a copy
+
 	Concealed time.Duration // audio invented to cover for missing packets
 	Delay     time.Duration // how long the fastest packets now wait to be played
 	Target    time.Duration // the Delay that the current jitter calls for
@@ -72,6 +74,7 @@ type slot struct {
 	ts      int64
 	dur     int
 	payload []byte
+	copied  bool // it also has the audio before it
 }
 
 // Receiver plays the packets of one remote talker as 48 kHz audio. It
@@ -104,6 +107,8 @@ type Receiver struct {
 	clock  extent  // arrival minus out
 	jitter histogram
 	drift  drift
+	lossy  float64 // recent share of lost packets
+	wait   float64 // how long to wait for a copy of a lost packet
 	pull   float64 // drift given to the resampler
 
 	seen    int64 // out at the last packet for which it had moved
@@ -198,6 +203,7 @@ func (r *Receiver) Reset() {
 	r.clock.reset()
 	r.jitter = newHistogram(firstDelay)
 	r.drift = drift{}
+	r.lossy, r.wait = 0, 0
 	r.pull = 0
 	r.rs.ResetDrift()
 	r.rs.Reset()
@@ -357,6 +363,7 @@ func (r *Receiver) accept(seq, ts int64, at, now float64, dur int, payload []byt
 		r.cursor = ts
 	}
 	s.set(seq, ts, dur, payload)
+	s.copied = r.dec.redundant(payload)
 	r.last, r.lastTS = max(r.last, seq), max(r.lastTS, ts)
 	if full { // nobody reads
 		r.cursor = max(r.cursor, r.next().ts)
@@ -408,6 +415,7 @@ func (r *Receiver) pass(head int64) {
 		switch {
 		case s.seq != seq || s.state == missing:
 			r.stats.Lost++
+			r.count(true, nil)
 		case s.state == held:
 			r.stats.Skipped++
 			s.state = played
@@ -439,7 +447,24 @@ func (r *Receiver) delay() float64 {
 }
 
 func (r *Receiver) target() float64 {
-	return min(max(r.jitter.need()+margin, r.minDelay), r.maxDelay)
+	return min(max(r.jitter.need()+margin+r.wait, r.minDelay), r.maxDelay)
+}
+
+// count notes whether a packet was lost. A copy of one comes with the packet
+// after it, so if there are copies, and losses to use them for, that packet is
+// waited for.
+func (r *Receiver) count(lost bool, s *slot) {
+	x := 0.0
+	if lost {
+		x = 1
+	}
+	r.lossy += (x - r.lossy) / 128
+	switch {
+	case r.lossy < 0.002:
+		r.wait = 0
+	case r.lossy > 0.01 && s != nil && s.copied:
+		r.wait = float64(s.dur)
+	}
 }
 
 // ReadFrames implements [ggau.Source]. It always fills dst.
@@ -506,6 +531,9 @@ func (r *Receiver) step() []float32 {
 		if r.quiet {
 			return r.idle(int(min(wait, 5*ms)), clampInt64(extra))
 		}
+		if x := r.recover(s, wait); x != nil {
+			return x
+		}
 		n := min(wait, frameSize)
 		r.cursor += n
 		return r.conceal(int(n))
@@ -517,6 +545,24 @@ func (r *Receiver) step() []float32 {
 		}
 	}
 	return r.play(s, extra)
+}
+
+// recover returns the audio before a packet from the copy in it, or nil if
+// there is none, or more is missing than that.
+func (r *Receiver) recover(s *slot, missing int64) []float32 {
+	if !s.copied || missing != int64(s.dur) {
+		return nil
+	}
+	x := r.mem[:s.dur*r.ch]
+	if r.dec.recover(x, s.payload) != nil {
+		return nil
+	}
+	bound(x)
+	r.join(x)
+	r.run = 0
+	r.cursor += missing
+	r.stats.Recovered++
+	return x
 }
 
 // idle returns n frames of silence. As nobody can hear it, the delay may
@@ -575,6 +621,7 @@ func (r *Receiver) play(s *slot, extra float64) []float32 {
 	r.pass(s.seq)
 	r.head, r.fresh = s.seq+1, false
 	s.state = played
+	r.count(false, s)
 	n, err := r.dec.decode(r.mem[:maxFrame*r.ch], s.payload)
 	if err != nil {
 		r.stats.Invalid++

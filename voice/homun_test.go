@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -600,3 +601,7 @@ func TestHomunDriftDelayStretchInvariants(t *testing.T) {
 		}
 	}, homun.WithChecks(100))
 }
+
+func (d *homunDecoder) redundant([]byte) bool { return false }
+
+func (d *homunDecoder) recover([]float32, []byte) error { return errors.New("no copy") }
