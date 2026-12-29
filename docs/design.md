@@ -331,7 +331,17 @@ call.Stats()                    // 끊긴 횟수, 버퍼 길이, 손실
 
 `voice.Packet`은 순번, 48kHz 기준 미디어 타임스탬프, 페이로드를 담는다. RTP 헤더는 앱이 만든다.
 
-### 7.4 Opus 파일
+### 7.4 잡음 제거
+
+에코 제거는 OS에 맡기지만 잡음 제거는 Linux에서 기대할 수 없어 `voice/denoise`가 한다. 녹음과 `Sender` 사이에 끼우는 `Sink`라서 파일 녹음에도 쓸 수 있고, 쓰지 않는 앱에는 가중치 3.5MB가 들어가지 않는다.
+
+- 신경망은 RNNoise이고, C 원본을 순수 Go로 옮긴 [rnnoise-go][rnnoise-go]를 쓴다.
+- 소리는 최대 30ms 늦게 나오지만 프레임 번호와 시각은 원래대로다. 누락 구간에서는 안에 남은 소리를 내보내고 새로 시작한다.
+- 끄면 원음을 같은 지연으로 보내므로 통화 중에 켜고 꺼도 소리가 빠지거나 겹치지 않는다.
+- `Speech`는 지금 말하고 있을 확률이다. 꺼져 있어도 계산한다.
+- 말소리만 남긴다. 음악이나 화면 공유의 소리에는 쓰지 않는다.
+
+### 7.5 Opus 파일
 
 `codec/opus`는 통화와 같은 `pion/opus`로 디코드하고, Ogg 컨테이너는 직접 읽는다. `pion/opus/pkg/oggreader`는 앞에서부터만 읽어 길이를 알거나 탐색할 수 없다.
 
@@ -571,8 +581,21 @@ Windows 11 빌드 26300, Threadripper PRO 7965WX(48스레드), Go 1.27.1에서 �
 - 장치가 열린 채로 다시 재생하면 큐가 무음으로 먼저 차서 100ms 늦을 수 있었다. 첫 소리가 준비될 때까지 최대 100ms 기다린 뒤 장치를 켜도록 고쳤고, 10번 모두 고르게 시작했다.
 - 스트림을 750번 열고 닫는 동안 핸들이 77개 늘었고 마지막 150번에는 늘지 않았다. COM만 쓰는 프로그램도 스레드가 늘 때 비슷하게 늘었다.
 
+### A.8 잡음 제거
+
+영어와 한국어 합성 음성(espeak-ng)에 잡음을 섞어 `voice/denoise`에 넣고, 원음과의 차이가 원음보다 얼마나 작은지 쟀다. 클수록 원음에 가깝다. 실제 녹음과 청취 품질은 재지 않았다.
+
+| 잡음 | 0dB로 섞음 | 10dB | 20dB |
+|---|---|---|---|
+| 백색 | 11.1~11.5 | 15.1~15.5 | 15.5~17.2 |
+| 낮은 팬 소리와 118Hz | 9.4~9.8 | 13.7~14.1 | 15.2~16.7 |
+| 짧은 타격음, 초당 8번 | 12.6~13.5 | 14.6~15.8 | 15.3~17.1 |
+
+잡음이 없는 원음도 13.2~15.9dB만큼 달라지므로, 조용한 곳에서는 끄는 편이 원음에 가깝다. 목소리의 크기는 0.6dB 넘게 변하지 않았다. 1초를 처리하는 데 ARM 서버(Neoverse) 코어 하나에서 21ms가 걸렸고 할당은 없었다.
+
 [win-aec]: https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iacousticechocancellationcontrol-setechocancellationrenderendpoint
 [win-fx]: https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nn-audioclient-iaudioeffectsmanager
 [pw-aec]: https://docs.pipewire.org/page_module_echo_cancel.html
 [sonora]: https://docs.rs/crate/sonora/0.1.0
 [apm]: https://pkg.go.dev/github.com/CoyAce/apm
+[rnnoise-go]: https://github.com/VoiceBlender/rnnoise-go
