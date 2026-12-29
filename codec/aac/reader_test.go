@@ -991,3 +991,28 @@ func TestTags(t *testing.T) {
 		}
 	}
 }
+
+// A stream that goes on in another form is not played in part.
+func TestChangedHeader(t *testing.T) {
+	a := load(t, "stereo.aac")
+	b := bytes.Clone(a)
+	for at := 0; at < len(b); at += int(b[at+3]&3)<<11 | int(b[at+4])<<3 | int(b[at+5])>>5 {
+		b[at+2] = b[at+2]&^0x3c | 3<<2 // 48000 Hz
+	}
+	if _, err := aac.NewReader(bytes.NewReader(slices.Concat(a, b))); !errors.Is(err, aac.ErrUnsupported) {
+		t.Errorf("a file: %v", err)
+	}
+	r := open(t, stream(slices.Concat(a, b)))
+	buf := make([]float32, 2*4096)
+	n, err := 0, error(nil)
+	for k := 0; err == nil; n += k {
+		k, err = r.ReadFrames(context.Background(), buf)
+	}
+	if want := 1024 * len(frames(a)); n != want || !errors.Is(err, aac.ErrUnsupported) {
+		t.Errorf("a stream: %d frames of %d, %v", n, want, err)
+	}
+	// One header like that is only junk.
+	if n, _ := open(t, bytes.NewReader(slices.Concat(a, b[:7], a))).Frames(); n != int64(2*1024*len(frames(a))) {
+		t.Errorf("%d frames around junk", n)
+	}
+}
