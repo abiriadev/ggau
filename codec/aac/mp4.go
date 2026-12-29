@@ -21,9 +21,11 @@ const (
 	maxUnits = 1 << 24
 	// maxBoxes is how many boxes are looked at before the index is found.
 	maxBoxes = 1 << 16
-	// maxMissing is how many units may be empty or not in the file. Each is
-	// played as silence, though it takes no room.
+	// maxMissing is how many units may be too small to have audio or not in the
+	// file. Each is played as silence, though it takes no room.
 	maxMissing = 1000
+	// minUnit is the size of the smallest unit that has a channel: 32 bits.
+	minUnit = 4
 	// maxGapless is the size of the largest iTunSMPB tag. They have 132 bytes.
 	maxGapless = 512
 )
@@ -373,11 +375,14 @@ func (f *mp4) readTables(stbl []byte, base, end int64) error {
 	if count = min(count, inChunks); count > maxUnits {
 		return unsupported("%d access units", count)
 	}
-	f.offsets, f.sizes = make([]int64, 0, count), make([]uint32, 0, count)
+	if same == 0 { // otherwise there may be fewer than told
+		f.offsets, f.sizes = make([]int64, 0, count), make([]uint32, 0, count)
+	}
+	var n, after int64 // units so far, and those after the end since the last one
+	missing := 0
 	for c := range chunks(stbl) {
 		c.at += base
 		for range c.units {
-			n := int64(len(f.sizes))
 			if n == count {
 				break
 			}
@@ -385,29 +390,34 @@ func (f *mp4) readTables(stbl []byte, base, end int64) error {
 			if same == 0 {
 				size = binary.BigEndian.Uint32(each[4*n:])
 			}
-			f.offsets, f.sizes = append(f.offsets, c.at), append(f.sizes, size)
+			n++
+			if c.at+int64(size) > end {
+				// The end of the file may be missing, and these with it.
+				if after++; int64(missing)+after <= maxMissing {
+					f.offsets, f.sizes = append(f.offsets, c.at), append(f.sizes, size)
+				}
+			} else {
+				missing += int(min(after, maxMissing+1))
+				after = 0
+				if size < minUnit || size > maxUnit {
+					missing++
+				}
+				if missing > maxMissing {
+					return invalid("too many units are missing")
+				}
+				f.offsets, f.sizes = append(f.offsets, c.at), append(f.sizes, size)
+			}
 			c.at += int64(size)
 		}
-		if int64(len(f.sizes)) == count {
+		if n == count {
 			break
 		}
 	}
-	// The end of the file may be missing.
-	n := len(f.sizes)
-	for n > 0 && f.offsets[n-1]+int64(f.sizes[n-1]) > end {
-		n--
-	}
-	f.offsets, f.sizes = f.offsets[:n], f.sizes[:n]
-	missing := 0
-	for i, size := range f.sizes {
-		if size == 0 || size > maxUnit || f.offsets[i]+int64(size) > end {
-			if missing++; missing > maxMissing {
-				return invalid("too many units are missing")
-			}
-		}
+	for len(f.sizes) > 0 && f.offsets[len(f.sizes)-1]+int64(f.sizes[len(f.sizes)-1]) > end {
+		f.offsets, f.sizes = f.offsets[:len(f.sizes)-1], f.sizes[:len(f.sizes)-1]
 	}
 
-	left := uint32(n)
+	left := uint32(len(f.sizes))
 	for b := table(find(stbl, "stts"), 8); len(b) > 0 && left > 0; b = b[8:] {
 		k := min(left, binary.BigEndian.Uint32(b))
 		f.length += uint64(k) * uint64(binary.BigEndian.Uint32(b[4:]))
