@@ -425,6 +425,37 @@ func TestSwitchInGap(t *testing.T) {
 	}
 }
 
+// Each frame keeps the time it came with, whatever comes after it.
+func TestTimes(t *testing.T) {
+	origin := time.Unix(1000, 0)
+	at := func(frame int64, late time.Duration) time.Time {
+		return origin.Add(time.Duration(frame)*time.Second/rate + late)
+	}
+	var got []ggau.Block
+	d := New(sinkFunc(func(b ggau.Block) { got = append(got, b) }))
+	check(t, d.Start(ggau.Format{SampleRate: rate, Channels: 1}))
+	x := make([]float32, 4800)
+	check(t, d.WriteBlock(ggau.Block{Samples: x, Time: at(0, 0)}))
+	check(t, d.WriteBlock(ggau.Block{Frame: 4800})) // has no time
+	check(t, d.WriteBlock(ggau.Block{Samples: x, Frame: 4800, Time: at(4800, 5*time.Millisecond)}))
+	check(t, d.Close())
+	for _, b := range got {
+		late := time.Duration(0)
+		if b.Frame >= 4800 {
+			late = 5 * time.Millisecond
+		}
+		if off := b.Time.Sub(at(b.Frame, late)); off.Abs() > time.Microsecond {
+			t.Errorf("the time of frame %d is off by %v", b.Frame, off)
+		}
+	}
+}
+
+type sinkFunc func(ggau.Block)
+
+func (sinkFunc) Start(ggau.Format) error         { return nil }
+func (f sinkFunc) WriteBlock(b ggau.Block) error { f(b); return nil }
+func (sinkFunc) Close() error                    { return nil }
+
 // A frame without all its channels is left out.
 func TestPartOfFrame(t *testing.T) {
 	x := noise(2*rate/10, 0.1)

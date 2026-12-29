@@ -56,12 +56,19 @@ type Denoiser struct {
 
 	// The current run of audio without a gap.
 	began  bool
-	last   ggau.Block // the newest one, without samples
-	end    int64      // the frame after the last one received
-	at     int64      // the next frame to pass on
-	gap    int64      // to report before it
-	filled int        // frames waiting in channel.in
-	skip   int        // frames of output that come before the first of the run
+	epoch  int
+	times  []stamp // of the blocks that are still inside, the oldest first
+	end    int64   // the frame after the last one received
+	at     int64   // the next frame to pass on
+	gap    int64   // to report before it
+	filled int     // frames waiting in channel.in
+	skip   int     // frames of output that come before the first of the run
+}
+
+// stamp is when a frame was recorded.
+type stamp struct {
+	frame int64
+	time  time.Time
 }
 
 type channel struct {
@@ -136,7 +143,7 @@ func (d *Denoiser) WriteBlock(b ggau.Block) error {
 	if d.channels == nil {
 		return errors.New("denoise: not started")
 	}
-	if d.began && (b.Gap > 0 || b.Epoch != d.last.Epoch || b.Frame != d.end) {
+	if d.began && (b.Gap > 0 || b.Epoch != d.epoch || b.Frame != d.end) {
 		if err := d.finish(); err != nil {
 			return err
 		}
@@ -145,11 +152,13 @@ func (d *Denoiser) WriteBlock(b ggau.Block) error {
 		d.began = true
 		d.at, d.skip = b.Frame, d.delay
 		d.gap += b.Gap // one may wait from a block without samples
+		d.epoch, d.times = b.Epoch, d.times[:0]
 	}
 	x := b.Samples
-	b.Samples = nil
-	d.last = b
 	frames := len(x) / d.format.Channels
+	if frames > 0 && !b.Time.IsZero() {
+		d.times = append(d.times, stamp{b.Frame, b.Time})
+	}
 	d.end = b.Frame + int64(frames)
 	for frames > 0 {
 		n := min(frames, d.hop-d.filled)
@@ -224,10 +233,17 @@ func (d *Denoiser) process() error {
 	}
 	b := ggau.Block{
 		Samples: d.out[skip*len(d.channels):][:int(n)*len(d.channels)],
-		Frame:   d.at, Gap: d.gap, Epoch: d.last.Epoch,
+		Frame:   d.at, Gap: d.gap, Epoch: d.epoch,
 	}
-	if !d.last.Time.IsZero() {
-		b.Time = d.last.Time.Add(-time.Duration(d.last.Frame-d.at) * time.Second / time.Duration(d.format.SampleRate))
+	// The time is that of the block the first frame came with.
+	old := 0
+	for old+1 < len(d.times) && d.times[old+1].frame <= d.at {
+		old++
+	}
+	d.times = slices.Delete(d.times, 0, old)
+	if len(d.times) > 0 {
+		from := d.times[0]
+		b.Time = from.time.Add(time.Duration(d.at-from.frame) * time.Second / time.Duration(d.format.SampleRate))
 	}
 	d.at += n
 	d.gap = 0
