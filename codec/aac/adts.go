@@ -48,8 +48,12 @@ type adts struct {
 
 func newADTS(ctx context.Context, in *input) (*adts, error) {
 	s := &adts{in: in, total: -1}
-	if err := s.skipTag(); err != nil {
-		return nil, err
+	for {
+		if found, err := s.skipTag(); err != nil {
+			return nil, err
+		} else if !found {
+			break
+		}
 	}
 	_, n, err := s.next(ctx)
 	if err == io.EOF {
@@ -79,26 +83,26 @@ func newADTS(ctx context.Context, in *input) (*adts, error) {
 	return s, err
 }
 
-// skipTag passes over an ID3v2 tag.
-func (s *adts) skipTag() error {
+// skipTag passes over an ID3v2 tag and reports whether there was one.
+func (s *adts) skipTag() (bool, error) {
 	b, err := s.in.br.Peek(10)
 	if err != nil && err != io.EOF {
-		return err
+		return false, err
 	}
 	if len(b) < 10 || string(b[:3]) != "ID3" || (b[6]|b[7]|b[8]|b[9])&0x80 != 0 {
-		return nil
+		return false, nil
 	}
 	size := 10 + (int(b[6])<<21 | int(b[7])<<14 | int(b[8])<<7 | int(b[9]))
 	if b[5]&0x10 != 0 {
 		size += 10 // a footer
 	}
 	if s.in.s != nil {
-		return s.in.seek(s.in.at + int64(size))
+		return true, s.in.seek(s.in.at + int64(size))
 	}
 	if err := s.in.skip(size); err != io.EOF {
-		return err
+		return true, err
 	}
-	return nil
+	return true, nil
 }
 
 // alike reports whether b starts with a header of the same stream as another.

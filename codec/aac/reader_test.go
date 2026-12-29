@@ -934,3 +934,20 @@ func TestListed61(t *testing.T) {
 		}
 	}
 }
+
+// Several tags may be in front, which together are longer than other data may
+// be.
+func TestTags(t *testing.T) {
+	tag := func(n int) []byte {
+		size := []byte{byte(n >> 21 & 127), byte(n >> 14 & 127), byte(n >> 7 & 127), byte(n & 127)}
+		return slices.Concat([]byte("ID3\x04\x00\x00"), size, make([]byte, n))
+	}
+	audio := load(t, "stereo.aac")
+	want := readAll(t, open(t, bytes.NewReader(audio)), 4096)
+	data := slices.Concat(tag(100), tag(2<<20), tag(0), audio)
+	for _, r := range []io.Reader{bytes.NewReader(data), stream(data)} {
+		if apart(readAll(t, open(t, r), 4096), want) != 0 {
+			t.Error("not the same audio after tags")
+		}
+	}
+}
