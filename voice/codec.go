@@ -30,6 +30,11 @@ type decoder interface {
 	decode(dst []float32, payload []byte) (int, error)
 	// conceal invents the frameSize frames that follow the last output.
 	conceal(dst []float32) error
+	// redundant reports whether a packet has a copy of the audio before it.
+	redundant(payload []byte) bool
+	// recover decodes the copy of the audio before a packet that is in the
+	// packet, which is as long as the packet.
+	recover(dst []float32, payload []byte) error
 	reset()
 }
 
@@ -104,9 +109,37 @@ func (d *opusDecoder) conceal(dst []float32) error {
 	return nil
 }
 
+func (d *opusDecoder) redundant(p []byte) bool { return opusRedundant(p) }
+
+func (d *opusDecoder) recover(dst []float32, p []byte) error {
+	pcm := d.pcm[:len(dst)]
+	if err := d.dec.DecodeFEC(p, pcm); err != nil {
+		return err
+	}
+	for i, v := range pcm {
+		dst[i] = float32(v) / 32768
+	}
+	return nil
+}
+
 func (d *opusDecoder) reset() {
 	// The arguments are constants the decoder supports.
 	_ = d.dec.Init(sampleRate, d.ch)
+}
+
+// opusRedundant reports whether a packet also has the audio before it, at a
+// lower quality (RFC 6716, section 4.2.4). It only looks at packets of one
+// frame of 10 or 20 ms, which calls use.
+func opusRedundant(p []byte) bool {
+	if len(p) < 3 || p[0]&3 != 0 {
+		return false
+	}
+	switch c := p[0] >> 3; {
+	case c >= 16, c < 12 && c&3 > 1: // CELT, or a longer frame
+		return false
+	}
+	// A flag for sound and one for the copy, for each channel.
+	return p[1]&0x40 != 0 || p[0]&4 != 0 && p[1]&0x10 != 0
 }
 
 // opusDuration reads the length from the header (RFC 6716, section 3.1).

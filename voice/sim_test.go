@@ -65,6 +65,10 @@ func (c *fakeCodec) conceal(dst []float32) error {
 	return nil
 }
 
+func (c *fakeCodec) redundant([]byte) bool { return false }
+
+func (c *fakeCodec) recover([]float32, []byte) error { return errors.New("no copy") }
+
 func (c *fakeCodec) reset() { c.resets++; c.pos, c.loud = 0, false }
 
 // link is a simulated call: a talker with its own clock, a network and a
