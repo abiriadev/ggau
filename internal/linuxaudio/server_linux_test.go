@@ -47,11 +47,30 @@ func startServer(t *testing.T, modules ...string) *server {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
 	t.Setenv("PULSE_SERVER", "")
 	os.Unsetenv("PULSE_SERVER")
+	conf := filepath.Join(dir, "config/wireplumber/wireplumber.conf.d")
+	if err := os.MkdirAll(conf, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(conf, "ggau.conf"), []byte(noHardware), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	s := &server{t: t, kind: kind, extra: modules}
 	t.Cleanup(s.kill)
 	s.start()
 	return s
 }
+
+// noHardware keeps WirePlumber 0.5 and later off this machine's own devices,
+// which the tests would find beside the virtual ones.
+const noHardware = `
+wireplumber.profiles = {
+  main = {
+    hardware.audio = disabled
+    hardware.bluetooth = disabled
+    hardware.video-capture = disabled
+  }
+}
+`
 
 const nullArgs = " rate=48000 channels=2"
 
