@@ -3,6 +3,7 @@ package voice
 import (
 	"encoding/binary"
 	"math"
+	"math/rand/v2"
 	"os"
 	"testing"
 	"time"
@@ -120,7 +121,7 @@ func TestWaitForCopies(t *testing.T) {
 		if grown := s.Target-before > 15*time.Millisecond; grown != tc.wait || (s.Recovered > 40) != tc.wait {
 			t.Errorf("%s: the target went from %v to %v, %d of %d recovered", name, before, s.Target, s.Recovered, s.Lost)
 		}
-		run(3000, 4500, false)
+		run(3000, 5000, false)
 		if s := r.Stats(); s.Target-before > 5*time.Millisecond {
 			t.Errorf("%s: the target stays at %v after the losses", name, s.Target)
 		}
@@ -191,6 +192,42 @@ func TestLateAfterCopy(t *testing.T) {
 	}
 	if s := r.Stats(); n != 1 || s.Recovered != 1 || s.Late != 1 {
 		t.Errorf("played %d times, %+v", n, s)
+	}
+}
+
+// The delay for copies goes when there are none any more, though packets are
+// still lost, and it does not come for a loss now and then.
+func TestWaitEnds(t *testing.T) {
+	for _, size := range []int{frameSize, frameSize / 2} {
+		c := &copying{size: size}
+		r := newReceiver(ReceiverConfig{}, c)
+		buf := make([]float32, size)
+		random := rand.New(rand.NewPCG(1, 2))
+		ts, longer := 0, 0
+		run := func(n int, loss float64, copied bool) {
+			longer = 0
+			for range n {
+				if random.Float64() >= loss {
+					r.Push(c.packet(ts/size, ts, copied), time.Unix(0, int64(ts)*20e6/frameSize))
+				}
+				ts += size
+				if _, err := r.ReadFrames(t.Context(), buf); err != nil {
+					t.Fatal(err)
+				}
+				if r.wait > 0 {
+					longer++
+				}
+			}
+		}
+		if run(20000, 0.004, true); longer > 2000 {
+			t.Errorf("%d: with few losses, the delay was longer for %d of 20000 packets", size, longer)
+		}
+		if run(3000, 0.05, true); longer < 2000 {
+			t.Errorf("%d: with losses, the delay was longer only for %d of 3000 packets", size, longer)
+		}
+		if run(3000, 0.05, false); longer > 1000 || r.wait != 0 {
+			t.Errorf("%d: without copies, the delay was longer for %d of 3000 packets", size, longer)
+		}
 	}
 }
 
