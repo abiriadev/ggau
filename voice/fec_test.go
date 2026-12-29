@@ -126,3 +126,30 @@ func TestWaitForCopies(t *testing.T) {
 		}
 	}
 }
+
+// Speech after music has a copy that the decoder cannot use.
+func TestCopyAfterMusic(t *testing.T) {
+	music, voice := opusPackets(t, speech(sampleRate), 64000), redundant(t)
+	i := 0
+	for i < len(voice) && !opusRedundant(voice[i].Payload) {
+		i++
+	}
+	r := NewReceiver(ReceiverConfig{MinDelay: 45 * time.Millisecond})
+	buf := make([]float32, frameSize)
+	for k := range 60 {
+		p := music[k%len(music)]
+		if k > 50 {
+			p = voice[i]
+		}
+		p.Sequence, p.Timestamp = uint16(k), uint32(k*frameSize)
+		if k != 50 {
+			r.Push(p, time.Unix(0, int64(k)*20e6))
+		}
+		if _, err := r.ReadFrames(t.Context(), buf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s := r.Stats(); s.Lost != 1 || s.Recovered != 0 || s.Concealed == 0 {
+		t.Errorf("%+v", s)
+	}
+}
