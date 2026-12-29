@@ -198,6 +198,9 @@ func (w *World) step(n int) {
 
 	for _, j := range jobs {
 		var out []float32
+		if j.s.loop {
+			continue // until all have played
+		}
 		if j.speaker != nil {
 			out = make([]float32, 2*n)
 		}
@@ -205,6 +208,19 @@ func (w *World) step(n int) {
 			for i, v := range out {
 				speakers[j.speaker][i] += v
 			}
+		}
+	}
+
+	for _, j := range jobs {
+		if j.s.loop {
+			x := slices.Clone(speakers[j.speaker])
+			if j.s.channels == 1 {
+				for i := range n {
+					x[i] = (x[2*i] + x[2*i+1]) / 2
+				}
+				x = x[:n]
+			}
+			j.s.call(&driver.Captured{Samples: x, Time: at}, nil)
 		}
 	}
 
@@ -547,7 +563,10 @@ func (b *backend) OpenOutput(ctx context.Context, c driver.OutputConfig) (driver
 }
 
 func (b *backend) OpenInput(ctx context.Context, c driver.InputConfig) (driver.Stream, error) {
-	s := &stream{capture: c.Capture, onLost: c.OnLost, channels: c.Channels}
+	s := &stream{capture: c.Capture, onLost: c.OnLost, channels: c.Channels, loop: c.Loopback}
+	if c.Loopback {
+		return s, b.open(ctx, s, nil, &c.DeviceID)
+	}
 	return s, b.open(ctx, s, &c.DeviceID, nil)
 }
 
@@ -622,6 +641,7 @@ type stream struct {
 	capture      driver.CaptureFunc
 	onLost       driver.LostFunc
 	echoOff      bool
+	loop         bool // it captures what speaker plays
 
 	calling sync.Mutex // held during callbacks
 

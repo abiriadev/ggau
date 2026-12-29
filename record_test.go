@@ -353,3 +353,50 @@ func TestTee(t *testing.T) {
 		t.Fatal(err, a.closes, b.closes)
 	}
 }
+
+func TestRecordPlayback(t *testing.T) {
+	for _, channels := range []int{1, 2} {
+		w := ggautest.NewWorld()
+		w.AddSpeaker("other")
+		w.DenyMicrophone(true) // it needs none
+		eng := w.Engine(ggau.Config{})
+		s := &sink{}
+		r := record(t, eng, s, ggau.RecordConfig{Source: ggau.Playback, Format: ggau.Format{Channels: channels}})
+		w.AdvanceFrames(1000)
+		clip, err := ggau.NewClip(double(count(1, 5000)), ggau.Format{SampleRate: rate, Channels: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng.Play(clip)
+		w.AdvanceFrames(9000)
+		heard := w.Speaker("").Take()
+		want := heard
+		if channels == 1 {
+			want = nil
+			for i := 0; i < len(heard); i += 2 {
+				want = append(want, (heard[i]+heard[i+1])/2)
+			}
+		}
+		if len(s.samples) != 10000*channels || slices.Max(s.samples) == 0 {
+			t.Fatalf("%d samples, the loudest %v", len(s.samples), slices.Max(s.samples))
+		}
+		same(t, "recording", s.samples, want)
+		// It follows the default speaker.
+		w.SetDefault("other")
+		w.Advance(time.Second)
+		if w.Speaker("other").Opens() == 0 {
+			t.Error("the recording stayed with the old speaker")
+		}
+		if _, err := r.Stop(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := ggautest.NewWorld()
+	s := &sink{}
+	if _, err := w.Engine(ggau.Config{}).Record(ctx, s, ggau.RecordConfig{Source: 7}); !errors.Is(err, ggau.ErrUnsupported) || s.closes != 1 {
+		t.Errorf("an unknown source: %v, the sink closed %d times", err, s.closes)
+	}
+	if _, err := w.Engine(ggau.Config{}).Record(ctx, &sink{}, ggau.RecordConfig{Source: ggau.Playback, Device: "mic"}); err == nil {
+		t.Error("a microphone is taken for a speaker")
+	}
+}
