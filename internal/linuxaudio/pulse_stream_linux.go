@@ -182,13 +182,27 @@ func (s *pulseStream) explain(err error) error {
 	if !errors.Is(derr, driver.ErrNoDevice) {
 		return derr
 	}
-	select {
-	case <-s.quit:
-		return driver.ErrClosed
-	case <-s.conn.done:
-		return s.conn.err
-	case <-time.After(serverLeaving):
-		return derr
+	var again <-chan time.Time
+	if s.loops() && s.in.cfg.device == "" {
+		// PipeWire has no default sink for a moment after one was removed.
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		again = tick.C
+	}
+	leaving := time.After(serverLeaving)
+	for {
+		select {
+		case <-s.quit:
+			return driver.ErrClosed
+		case <-s.conn.done:
+			return s.conn.err
+		case <-leaving:
+			return derr
+		case <-again:
+			if def, e := s.defaults(); e == nil && s.present(def) == nil {
+				return fmt.Errorf("%w: %v", driver.ErrDeviceChanged, err)
+			}
+		}
 	}
 }
 
