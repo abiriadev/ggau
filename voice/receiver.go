@@ -21,7 +21,7 @@ type ReceiverConfig struct {
 	// than 10 ms.
 	MinDelay, MaxDelay time.Duration
 	// Channels is how many to play, 1 or 2, whatever the packets have. 0
-	// means 1.
+	// means 1, and more than 2 mean 2.
 	Channels int
 }
 
@@ -526,7 +526,7 @@ func (r *Receiver) step() []float32 {
 	s := r.next()
 	if s == nil {
 		if r.quiet {
-			return r.idle(5*ms, 0)
+			return r.idle(5*ms, 0, 0)
 		}
 		if r.run == 0 {
 			r.stats.Underruns++
@@ -536,11 +536,16 @@ func (r *Receiver) step() []float32 {
 	}
 	extra := r.delay() - r.target()
 	if wait := s.ts - r.cursor; wait > 0 {
-		if r.quiet {
-			return r.idle(int(min(wait, 5*ms)), clampInt64(extra))
+		if s.copied && s.seq > r.head && wait >= int64(s.dur) {
+			// The packet before it is lost, and a copy of that is here.
+			if wait > int64(s.dur) {
+				wait -= int64(s.dur)
+			} else if x := r.recover(s); x != nil {
+				return x
+			}
 		}
-		if x := r.recover(s, wait); x != nil {
-			return x
+		if r.quiet {
+			return r.idle(int(min(wait, 5*ms)), clampInt64(extra), wait)
 		}
 		n := min(wait, frameSize)
 		r.cursor += n
@@ -555,12 +560,9 @@ func (r *Receiver) step() []float32 {
 	return r.play(s, extra)
 }
 
-// recover returns the audio before a packet from the copy in it, or nil if
-// there is none, or more is missing than that.
-func (r *Receiver) recover(s *slot, missing int64) []float32 {
-	if !s.copied || missing != int64(s.dur) {
-		return nil
-	}
+// recover returns the audio before a packet from the copy in it, or nil if that
+// cannot be used.
+func (r *Receiver) recover(s *slot) []float32 {
 	x := r.mem[:s.dur*r.ch]
 	if r.dec.recover(x, s.payload) != nil {
 		return nil
@@ -568,22 +570,20 @@ func (r *Receiver) recover(s *slot, missing int64) []float32 {
 	bound(x)
 	r.pass(s.seq) // if the packet itself still comes, it is late
 	r.join(x)
-	r.run = 0
-	r.cursor += missing
+	r.quiet, r.run = false, 0
+	r.cursor = s.ts
 	r.stats.Recovered++
 	return x
 }
 
 // idle returns n frames of silence. As nobody can hear it, the delay may
-// change freely, but not past the next packet.
-func (r *Receiver) idle(n int, extra int64) []float32 {
+// change freely, but not past what is to be heard next, most frames from here.
+func (r *Receiver) idle(n int, extra, most int64) []float32 {
 	x := r.mem[:n*r.ch]
 	clear(x)
 	move := int64(n)
 	if extra > 0 {
-		if s := r.next(); s != nil {
-			move += min(extra, s.ts-r.cursor-move)
-		}
+		move += min(extra, most-move)
 	} else {
 		move = max(move+extra, 0)
 	}
