@@ -456,6 +456,15 @@ func TestBounds(t *testing.T) {
 			f.stsz = slices.Concat(u32(0), u32(0), u32(1<<20), u32(uint32(len(unit))), make([]byte, 4<<20))
 			f.stsc = slices.Concat(u32(0), u32(1), u32(1), u32(1<<20), u32(1))
 		}, 20 << 20, false},
+		"units of a byte": {func(f *film) {
+			f.stsz = slices.Concat(u32(0), u32(0), u32(1<<20), u32(uint32(len(unit))), bytes.Repeat(u32(1), 1<<20-1))
+			f.stsc = slices.Concat(u32(0), u32(1), u32(1), u32(1<<20), u32(1))
+		}, 20 << 20, false},
+		"units after the end": {func(f *film) {
+			f.stsz = same
+			f.stsc = slices.Concat(u32(0), u32(1), u32(1), u32(1<<24), u32(1))
+			f.stco = slices.Concat(u32(0), u32(1), u32(large-10))
+		}, 0, false},
 		"a few empty units": {func(f *film) { f.units = [][]byte{unit, nil, nil, unit} }, 0, true},
 		"a long iTunes tag": {func(f *film) { f.tag = strings.Repeat("0 ", large/2) }, large, true},
 	} {
