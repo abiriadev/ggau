@@ -200,7 +200,10 @@ func (s *adts) next(ctx context.Context) ([]byte, int, error) {
 			return nil, 0, err
 		}
 		b := s.kept[0]
-		s.kept = s.kept[1:]
+		s.kept[0] = nil // so that its memory can be used again
+		if s.kept = s.kept[1:]; len(s.kept) == 0 {
+			s.kept = nil
+		}
 		return b, blocks(b), nil
 	}
 	if err := s.in.skip(s.size); err != nil {
