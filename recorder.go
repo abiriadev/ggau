@@ -10,10 +10,24 @@ import (
 	"github.com/ggstaxx/ggau/internal/driver"
 )
 
+// RecordSource says what a recording is of.
+type RecordSource int
+
+const (
+	// Microphone is the sound that an input device hears.
+	Microphone RecordSource = iota
+	// Playback is all that an output device plays, this app's own sound
+	// included, as when a screen is shared or recorded. It works on Windows,
+	// and on Linux with PulseAudio or PipeWire; elsewhere Record fails with
+	// ErrUnsupported. On Windows nothing comes while nothing plays.
+	Playback
+)
+
 // RecordConfig configures a recording.
 type RecordConfig struct {
-	// Device is the ID of the microphone, or empty for the default one, which
-	// is followed when it changes.
+	Source RecordSource
+	// Device is the ID of the microphone, or for Playback of the speaker. Empty
+	// means the default one, which is followed when it changes.
 	Device string
 	// Format is what the Sink receives. A zero SampleRate means 48 kHz and
 	// zero Channels means mono.
@@ -46,6 +60,7 @@ type Recorder struct {
 	tap   *tap
 	link  *link    // nil if it records a session
 	call  *Session // nil if it has a microphone of its own
+	loop  bool     // it records what a speaker plays
 	level meter
 	begun atomic.Bool // the sink was started
 
@@ -68,7 +83,7 @@ func newRecorder(e *Engine, sink Sink, f Format) *Recorder {
 	return r
 }
 
-// Record opens a microphone and writes to sink until Stop or Close. ctx only
+// Record opens a microphone, or what c names, and writes to sink until Stop or Close. ctx only
 // limits the opening, which can take long while the user is asked for
 // permission. The sink is the recorder's from here on: it is closed exactly
 // once, even if Record fails, and even without a Start if the device could not
@@ -85,8 +100,16 @@ func (e *Engine) Record(ctx context.Context, sink Sink, c RecordConfig) (*Record
 		sink.Close()
 		return nil, fmt.Errorf("record: %w", err)
 	}
+	if c.Source != Microphone && c.Source != Playback {
+		sink.Close()
+		return nil, fmt.Errorf("record: unknown source %d: %w", c.Source, ErrUnsupported)
+	}
 	r := newRecorder(e, sink, f)
-	r.link = newLink(e, r, []use{{kind: driver.Input, id: c.Device}}, hooks{
+	kind := driver.Input
+	if r.loop = c.Source == Playback; r.loop {
+		kind = driver.Output
+	}
+	r.link = newLink(e, r, []use{{kind: kind, id: c.Device}}, hooks{
 		open: r.open, flow: r.flow, gone: r.finish,
 	})
 	err := e.own(r)
@@ -122,6 +145,7 @@ func (r *Recorder) open(ctx context.Context, epoch int, uses []use, lost driver.
 	}
 	st, err := b.OpenInput(ctx, driver.InputConfig{
 		DeviceID: uses[0].id,
+		Loopback: r.loop,
 		Channels: r.tap.out.Channels,
 		OnLost:   lost,
 		Capture:  func(c driver.Captured) { r.push(c, epoch) },
