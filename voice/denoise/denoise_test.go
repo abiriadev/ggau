@@ -1,0 +1,325 @@
+package denoise
+
+import (
+	"errors"
+	"math"
+	"math/rand/v2"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/ggstaxx/ggau"
+)
+
+const rate = 48000
+
+// sink keeps what it gets and checks that the timeline is whole.
+type sink struct {
+	t       *testing.T
+	format  ggau.Format
+	samples []float32
+	gaps    []ggau.Gap
+	next    int64
+	origin  time.Time // of frame 0
+	fail    error
+	closes  int
+}
+
+func (s *sink) Start(f ggau.Format) error { s.format = f; return nil }
+func (s *sink) Close() error              { s.closes++; return nil }
+
+func (s *sink) WriteBlock(b ggau.Block) error {
+	if s.fail != nil {
+		return s.fail
+	}
+	if b.Gap > 0 {
+		s.gaps = append(s.gaps, ggau.Gap{Frame: b.Frame - b.Gap, Frames: b.Gap, Epoch: b.Epoch})
+	}
+	if b.Frame != s.next+b.Gap {
+		s.t.Errorf("a block at %d with a gap of %d, want %d", b.Frame, b.Gap, s.next)
+	}
+	want := s.origin.Add(time.Duration(b.Frame) * time.Second / time.Duration(s.format.SampleRate))
+	if s.origin.IsZero() != b.Time.IsZero() || !b.Time.IsZero() && b.Time.Sub(want).Abs() > time.Microsecond {
+		s.t.Errorf("frame %d has the time %v, want %v", b.Frame, b.Time, want)
+	}
+	s.samples = append(s.samples, b.Samples...)
+	s.next = b.Frame + int64(len(b.Samples)/s.format.Channels)
+	return nil
+}
+
+func check(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// run sends x through d in blocks of the given numbers of frames.
+func run(t testing.TB, d *Denoiser, f ggau.Format, x []float32, blocks ...int) {
+	t.Helper()
+	check(t, d.Start(f))
+	at := 0
+	for i := 0; len(x) > 0; i++ {
+		n := min(blocks[i%len(blocks)]*f.Channels, len(x))
+		check(t, d.WriteBlock(ggau.Block{Samples: x[:n], Frame: int64(at)}))
+		x, at = x[n:], at+n/f.Channels
+	}
+	check(t, d.Close())
+}
+
+func noise(n int, level float64) []float32 {
+	r := rand.New(rand.NewPCG(1, 2))
+	x := make([]float32, n)
+	for i := range x {
+		x[i] = float32(level * r.NormFloat64())
+	}
+	return x
+}
+
+// vowels is a voice that sings vowels: a buzz through three resonances, with
+// pauses.
+func vowels(n int) []float32 {
+	formants := [][3]float64{{730, 1090, 2440}, {270, 2290, 3010}, {300, 870, 2240}, {530, 1840, 2480}}
+	x := make([]float32, n)
+	var phase float64
+	var y [3][2]float64
+	for i := range x {
+		s := float64(i) / rate
+		phase += (120 + 25*math.Sin(2*math.Pi*0.7*s)) / rate
+		var v float64
+		if phase >= 1 {
+			phase--
+			v = 1
+		}
+		var sum float64
+		for k, f := range formants[int(s*4)%len(formants)] {
+			r := math.Exp(-math.Pi * 90 / rate)
+			o := v + 2*r*math.Cos(2*math.Pi*f/rate)*y[k][0] - r*r*y[k][1]
+			y[k][1], y[k][0] = y[k][0], o
+			sum += o / float64(k+1)
+		}
+		x[i] = float32(0.02 * sum * max(0, math.Sin(2*math.Pi*2*s)))
+	}
+	return x
+}
+
+func rms(x []float32) float64 {
+	var sum float64
+	for _, v := range x {
+		sum += float64(v) * float64(v)
+	}
+	return math.Sqrt(sum / float64(len(x)))
+}
+
+// Turned off, it must give back what it got, on the same frames.
+func TestOffIsExact(t *testing.T) {
+	for _, f := range []ggau.Format{{SampleRate: rate, Channels: 1}, {SampleRate: rate, Channels: 2}, {SampleRate: 16000, Channels: 1}, {SampleRate: 44100, Channels: 1}} {
+		for _, frames := range []int{1, 479, 480, 481, 20011} {
+			x := noise(frames*f.Channels, 0.1)
+			s := &sink{t: t}
+			d := New(s)
+			d.SetEnabled(false)
+			d.mix = 0
+			run(t, d, f, x, 480, 7, 1023)
+			if s.closes != 1 || s.format != f || len(s.samples) != len(x) {
+				t.Fatalf("%v: %d samples of %d, closed %d times", f, len(s.samples), len(x), s.closes)
+			}
+			for i := range x {
+				if math.Abs(float64(s.samples[i]-x[i])) > 1e-6 {
+					t.Fatalf("%v: sample %d is %v, want %v", f, i, s.samples[i], x[i])
+				}
+			}
+		}
+	}
+}
+
+func TestNoiseGoesSpeechStays(t *testing.T) {
+	f := ggau.Format{SampleRate: rate, Channels: 1}
+	n := noise(5*rate, 0.02)
+	quiet := &sink{t: t}
+	run(t, New(quiet), f, n, 480)
+	if got := 20 * math.Log10(rms(quiet.samples[rate:])/rms(n)); got > -30 {
+		t.Errorf("noise alone is changed by %.1f dB", got)
+	}
+
+	voice := vowels(5 * rate)
+	mixed := slices.Clone(voice)
+	for i := range mixed {
+		mixed[i] += 3 * n[i]
+	}
+	s := &sink{t: t}
+	d := New(s)
+	run(t, d, f, mixed, 480, 100)
+	before, after := distance(mixed, voice), distance(s.samples, voice)
+	t.Logf("the noise is %.1f dB below the voice before, %.1f dB after", before, after)
+	if after < before+6 {
+		t.Errorf("the noise is %.1f dB below the voice, it was %.1f before", after, before)
+	}
+	if level := 20 * math.Log10(rms(s.samples)/rms(voice)); math.Abs(level) > 1.5 {
+		t.Errorf("the voice is changed by %.1f dB", level)
+	}
+	// The clean voice is where it was. The network's high-pass filter turns the
+	// phase of low sounds a little, so this cannot tell single frames apart.
+	for _, lag := range []int{-960, -480, -48, 48, 480, 960} {
+		a, b := s.samples[960:len(voice)-960], voice[960+lag:len(voice)-960+lag]
+		if d := distance(a, b); d >= after {
+			t.Errorf("the voice fits as well %d frames off: %.2f dB, %.2f in place", lag, d, after)
+		}
+	}
+}
+
+// distance is how far x's difference from the voice is below it, in dB.
+func distance(x, voice []float32) float64 {
+	diff := make([]float32, len(x))
+	for i := range x {
+		diff[i] = x[i] - voice[i]
+	}
+	return 20 * math.Log10(rms(voice)/rms(diff))
+}
+
+func TestSpeech(t *testing.T) {
+	d := New(&sink{t: t})
+	check(t, d.Start(ggau.Format{SampleRate: rate, Channels: 1}))
+	d.SetEnabled(false) // it works all the same
+	var at int64
+	feed := func(x []float32) (highest float64) {
+		for len(x) >= 480 {
+			check(t, d.WriteBlock(ggau.Block{Samples: x[:480], Frame: at}))
+			x, at = x[480:], at+480
+			highest = max(highest, d.Speech())
+		}
+		return highest
+	}
+	if p := feed(vowels(2 * rate)); p < 0.8 {
+		t.Errorf("a voice is speech by %v", p)
+	}
+	feed(noise(rate, 0.01))
+	if p := feed(noise(rate, 0.01)); p > 0.3 {
+		t.Errorf("noise is speech by %v", p)
+	}
+	check(t, d.Close())
+	if d.Speech() != 0 {
+		t.Error("speech after the end")
+	}
+}
+
+// The way the audio is cut into blocks makes no difference.
+func TestBlocks(t *testing.T) {
+	f := ggau.Format{SampleRate: rate, Channels: 1}
+	x := noise(rate, 0.05)
+	a, b := &sink{t: t}, &sink{t: t}
+	run(t, New(a), f, x, 480)
+	run(t, New(b), f, x, 1, 5000, 13)
+	if !slices.Equal(a.samples, b.samples) {
+		t.Error("other blocks give another result")
+	}
+}
+
+func TestGaps(t *testing.T) {
+	x := noise(3000, 0.1)
+	s := &sink{t: t, origin: time.Unix(1000, 0)}
+	d := New(s)
+	d.SetEnabled(false)
+	d.mix = 0
+	check(t, d.Start(ggau.Format{SampleRate: rate, Channels: 1}))
+	write := func(from, to, frame, gap int64, epoch int) {
+		check(t, d.WriteBlock(ggau.Block{
+			Samples: x[from:to], Frame: frame, Gap: gap, Epoch: epoch,
+			Time: s.origin.Add(time.Duration(frame) * time.Second / rate),
+		}))
+	}
+	write(0, 700, 50, 50, 0) // it starts with one
+	write(700, 1000, 750, 0, 0)
+	write(1000, 1010, 2050, 1000, 0) // shorter than the delay
+	write(1010, 2000, 2060, 0, 1)    // the device was reopened, and nothing lost
+	write(2000, 3000, 3150, 100, 2)
+	check(t, d.Close())
+	want := []ggau.Gap{{Frame: 0, Frames: 50}, {Frame: 1050, Frames: 1000}, {Frame: 3050, Frames: 100, Epoch: 2}}
+	if !slices.Equal(s.gaps, want) {
+		t.Errorf("gaps %v, want %v", s.gaps, want)
+	}
+	for i := range s.samples {
+		if math.Abs(float64(s.samples[i]-x[i])) > 1e-6 {
+			t.Fatalf("sample %d is %v, want %v", i, s.samples[i], x[i])
+		}
+	}
+	if len(s.samples) != len(x) {
+		t.Errorf("%d samples of %d", len(s.samples), len(x))
+	}
+}
+
+// Turning it on and off must not click.
+func TestToggle(t *testing.T) {
+	x := make([]float32, 2*rate)
+	for i := range x {
+		x[i] = float32(0.3 * math.Sin(2*math.Pi*200*float64(i)/rate))
+	}
+	s := &sink{t: t}
+	d := New(s)
+	check(t, d.Start(ggau.Format{SampleRate: rate, Channels: 1}))
+	for i := 0; i < len(x); i += 480 {
+		d.SetEnabled(i/4800%2 == 0)
+		check(t, d.WriteBlock(ggau.Block{Samples: x[i:][:480], Frame: int64(i)}))
+	}
+	check(t, d.Close())
+	for i := 1; i < len(s.samples); i++ {
+		if step := math.Abs(float64(s.samples[i] - s.samples[i-1])); step > 0.02 {
+			t.Fatalf("a step of %v at %d", step, i)
+		}
+	}
+}
+
+func TestBadSamples(t *testing.T) {
+	x := noise(rate, 0.05)
+	x[100], x[101], x[102], x[103] = float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1)), 1e30
+	s := &sink{t: t}
+	run(t, New(s), ggau.Format{SampleRate: rate, Channels: 1}, x, 480)
+	for i, v := range s.samples {
+		if !(v > -2 && v < 2) {
+			t.Fatalf("sample %d is %v", i, v)
+		}
+	}
+	if l := rms(s.samples[rate/2:]); l > 0.005 {
+		t.Errorf("the noise is at %v afterwards", l)
+	}
+}
+
+func TestErrors(t *testing.T) {
+	s := &sink{t: t}
+	d := New(s)
+	if d.Start(ggau.Format{SampleRate: 4000, Channels: 1}) == nil {
+		t.Error("4 kHz is taken")
+	}
+	check(t, d.Close())
+	if s.closes != 1 {
+		t.Errorf("closed %d times", s.closes)
+	}
+
+	s = &sink{t: t, fail: errors.New("full")}
+	d = New(s)
+	check(t, d.Start(ggau.Format{SampleRate: rate, Channels: 1}))
+	if err := d.WriteBlock(ggau.Block{Samples: make([]float32, 4800)}); !errors.Is(err, s.fail) {
+		t.Errorf("got %v", err)
+	}
+	if err := d.Close(); err != nil || s.closes != 1 {
+		t.Errorf("%v, closed %d times", err, s.closes)
+	}
+}
+
+type discard struct{}
+
+func (discard) Start(ggau.Format) error     { return nil }
+func (discard) WriteBlock(ggau.Block) error { return nil }
+func (discard) Close() error                { return nil }
+
+func BenchmarkSecond(b *testing.B) {
+	x := vowels(rate)
+	d := New(discard{})
+	check(b, d.Start(ggau.Format{SampleRate: rate, Channels: 1}))
+	b.ReportAllocs()
+	var at int64
+	for b.Loop() {
+		check(b, d.WriteBlock(ggau.Block{Samples: x, Frame: at}))
+		at += rate
+	}
+}
