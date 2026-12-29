@@ -34,7 +34,11 @@
             # The driver opens libasound by name where no sound server
             # answers. Nix has no global library path for that name to
             # resolve in.
-            LD_LIBRARY_PATH = lib.optionalString isLinux (lib.makeLibraryPath [ pkgs.alsa-lib ]);
+            shellHook = lib.optionalString isLinux ''
+              export LD_LIBRARY_PATH="''${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}${
+                lib.makeLibraryPath [ pkgs.alsa-lib ]
+              }"
+            '';
           };
 
           # dbus-run-session looks for its configuration in /etc, which a
@@ -65,6 +69,6 @@
         }
       );
 
-      formatter = forAllSystems (pkgs: pkgs.nixfmt);
+      formatter = forAllSystems (pkgs: pkgs.nixfmt-tree);
     };
 }
