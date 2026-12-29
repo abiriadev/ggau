@@ -127,6 +127,73 @@ func TestWaitForCopies(t *testing.T) {
 	}
 }
 
+// copying is a codec whose packets have a copy of the audio before them unless
+// they say no. It notes the positions of what it plays.
+type copying struct {
+	fakeCodec
+	size   int
+	played []int64
+}
+
+func (c *copying) packet(seq, ts int, copied bool) Packet {
+	p := fakePayload(int64(ts), true)
+	if !copied {
+		p = append(p, 0)
+	}
+	return Packet{uint16(seq), uint32(ts), p}
+}
+
+func (c *copying) duration([]byte) int { return c.size }
+
+func (c *copying) redundant(p []byte) bool { return len(p) == 9 }
+
+func (c *copying) tone(dst []float32, at int64) {
+	c.played = append(c.played, at)
+	for i := range c.size {
+		dst[i] = tone[(at+int64(i))%int64(len(tone))]
+	}
+	c.pos, c.loud = at+int64(c.size), true
+}
+
+func (c *copying) decode(dst []float32, p []byte) (int, error) {
+	c.tone(dst, int64(binary.LittleEndian.Uint64(p)))
+	return c.size, nil
+}
+
+func (c *copying) recover(dst []float32, p []byte) error {
+	c.tone(dst, int64(binary.LittleEndian.Uint64(p))-int64(c.size))
+	return nil
+}
+
+// A packet that comes after its copy was played is late.
+func TestLateAfterCopy(t *testing.T) {
+	c := &copying{size: frameSize}
+	r := newReceiver(ReceiverConfig{}, c)
+	buf := make([]float32, frameSize)
+	push := func(k, at int) { r.Push(c.packet(k, k*frameSize, true), time.Unix(0, int64(at)*20e6)) }
+	for k := range 200 {
+		if k != 150 {
+			push(k, k)
+		}
+		if r.stats.Recovered == 1 && r.minDelay == 0 {
+			r.minDelay = 100 * ms // there is too little delay
+			push(150, k)
+		}
+		if _, err := r.ReadFrames(t.Context(), buf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n := 0
+	for _, at := range c.played {
+		if at == 150*frameSize {
+			n++
+		}
+	}
+	if s := r.Stats(); n != 1 || s.Recovered != 1 || s.Late != 1 {
+		t.Errorf("played %d times, %+v", n, s)
+	}
+}
+
 // Speech after music has a copy that the decoder cannot use.
 func TestCopyAfterMusic(t *testing.T) {
 	music, voice := opusPackets(t, speech(sampleRate), 64000), redundant(t)
