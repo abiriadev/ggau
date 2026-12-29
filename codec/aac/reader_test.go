@@ -1045,6 +1045,15 @@ func TestChangedHeader(t *testing.T) {
 	if want := 1024 * len(frames(a)); n != want || !errors.Is(err, aac.ErrUnsupported) {
 		t.Errorf("a stream: %d frames of %d, %v", n, want, err)
 	}
+	// Nor does one count that is followed by one of a frame without a size.
+	odd := slices.Concat(frames(b)[0], b[:7])
+	at := len(odd) - 7
+	odd[at+3], odd[at+4], odd[at+5] = odd[at+3]&^3, 0, odd[at+5]&31
+	if r, err := aac.NewReader(bytes.NewReader(slices.Concat(a, odd, a))); err != nil {
+		t.Errorf("with junk: %v", err)
+	} else if n, _ := r.Frames(); n != int64(2*1024*len(frames(a))) {
+		t.Errorf("%d frames around a frame of another form", n)
+	}
 	// One header like that is only junk.
 	if n, _ := open(t, bytes.NewReader(slices.Concat(a, b[:7], a))).Frames(); n != int64(2*1024*len(frames(a))) {
 		t.Errorf("%d frames around junk", n)
