@@ -16,6 +16,9 @@ const (
 	// maxJunk is how much other data is passed over to find the first frame,
 	// besides a tag, and those of a stream that are read to learn the format.
 	maxJunk = 1 << 20
+	// maxHole is how much other data a file may have between two frames. After
+	// more the audio has ended. It is large, as tags with pictures may follow.
+	maxHole = 64 << 20
 	// maxTags is how many ID3v2 tags may be in front, and maxTagged how many
 	// bytes they may have together. They may have pictures in them.
 	maxTags   = 16
@@ -204,7 +207,7 @@ func (s *adts) next(ctx context.Context) ([]byte, int, error) {
 		return nil, 0, err
 	}
 	s.size = 0
-	for {
+	for hole := 0; ; {
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
@@ -243,6 +246,9 @@ func (s *adts) next(ctx context.Context) ([]byte, int, error) {
 		}
 		if err := s.in.skip(n); err != nil {
 			return nil, 0, err
+		}
+		if hole += n; hole > maxHole && s.in.s != nil {
+			return nil, 0, io.EOF
 		}
 		// NewReader cannot be canceled, and a stream may have no end.
 		if s.first == nil || s.in.s == nil && !s.learnt {

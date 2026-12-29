@@ -625,6 +625,47 @@ func TestJunkWhileOpening(t *testing.T) {
 	}
 }
 
+// growing is a file that gets longer as it is read.
+type growing struct {
+	data []byte
+	at   int64
+	n    int64
+}
+
+func (g *growing) Read(p []byte) (int, error) {
+	clear(p)
+	if g.at < int64(len(g.data)) {
+		copy(p, g.data[g.at:])
+	}
+	g.at += int64(len(p))
+	g.n += int64(len(p))
+	if g.n > 1<<30 {
+		return 0, errors.New("read too much")
+	}
+	return len(p), nil
+}
+
+func (g *growing) Seek(offset int64, whence int) (int64, error) {
+	if whence == io.SeekCurrent {
+		offset += g.at
+	}
+	g.at = offset
+	return offset, nil
+}
+
+// Files have an end, but it may be far away.
+func TestJunkInFile(t *testing.T) {
+	data := load(t, "stereo.aac")
+	want := readAll(t, open(t, bytes.NewReader(data)), 4096)
+	if got := readAll(t, open(t, &growing{data: data}), 4096); apart(got, want) != 0 {
+		t.Errorf("%d frames before junk, want %d", len(got)/2, len(want)/2)
+	}
+	hole := slices.Concat(data, make([]byte, 3<<20), data)
+	if n := len(readAll(t, open(t, bytes.NewReader(hole)), 4096)); n != 2*len(want) {
+		t.Errorf("%d frames around junk, want %d", n/2, len(want))
+	}
+}
+
 // turning is a context that is canceled when it has been asked some times.
 type turning struct {
 	context.Context
