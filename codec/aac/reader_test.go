@@ -859,3 +859,78 @@ func TestLateHE(t *testing.T) {
 		t.Errorf("a level of %v, want %v", got, whole)
 	}
 }
+
+// silent writes an element of one long window with nothing in it: 0 is a
+// channel, 1 a pair, and 3 one for low sounds.
+func silent(w *bitWriter, kind, tag uint32) {
+	w.put(kind, 3)
+	w.put(tag, 4)
+	if kind == 1 {
+		w.put(0, 1)
+		w.put(100, 8)
+		w.put(0, 4+7+3)
+	}
+	w.put(100, 8)
+	w.put(0, 4+7+3)
+}
+
+// Where the file lists 7 channels itself, the one behind comes before those at
+// the sides.
+func TestListed61(t *testing.T) {
+	var c bitWriter
+	c.put(2, 5)
+	c.put(4, 4)     // 44100 Hz
+	c.put(0, 4+3)   // a list follows
+	c.put(0, 4+2+4) // of tag 0
+	c.put(2, 4)     // elements in front,
+	c.put(1, 4)     // at the sides
+	c.put(1, 4)     // and behind
+	c.put(1, 2)     // and one for low sounds
+	c.put(0, 3+4+3)
+	c.put(0, 1+4)
+	c.put(1, 1)
+	c.put(0, 4) // the pair in front
+	c.put(1, 1)
+	c.put(1, 4) // at the sides
+	c.put(0, 1)
+	c.put(1, 4) // behind
+	c.put(0, 4)
+	for c.n%8 != 0 {
+		c.put(0, 1)
+	}
+	c.put(0, 8) // no comment
+
+	f := stereoFilm(t)
+	f.units = f.units[1:] // the first one starts with a comment
+	side := readAll(t, open(t, bytes.NewReader(f.bytes())), 4096)
+	f.config = c.b
+	for i, u := range f.units {
+		var w bitWriter
+		silent(&w, 0, 0)
+		silent(&w, 1, 0)
+		silent(&w, 0, 1)
+		silent(&w, 3, 0)
+		if u[0]>>5 != 1 {
+			t.Fatalf("unit %d does not start with a pair", i)
+		}
+		w.put(1, 3)
+		w.put(1, 4)
+		w.put(uint32(u[0]&1), 1)
+		for _, b := range u[1:] {
+			w.put(uint32(b), 8)
+		}
+		f.units[i] = w.b
+	}
+	x := readAll(t, open(t, bytes.NewReader(f.bytes())), 4096)
+	if len(x) != len(side) {
+		t.Fatalf("%d samples, want %d", len(x), len(side))
+	}
+	const wide, half, center = 0.8660254, 0.5, math.Sqrt2 / 2
+	const gain = 2 / (1 + center + center + wide + half + wide*center)
+	for i := 0; i < len(x); i += 2 {
+		l, r := float64(side[i]), float64(side[i+1])
+		if math.Abs(float64(x[i])-gain*(wide*l+half*r)) > 1e-4 || math.Abs(float64(x[i+1])-gain*(half*l+wide*r)) > 1e-4 {
+			t.Fatalf("frame %d is %v, of %v at the sides", i/2, x[i:i+2], side[i:i+2])
+		}
+	}
+}

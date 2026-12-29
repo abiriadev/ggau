@@ -6,8 +6,9 @@ import "math"
 // nil for one and two channels, which stay. The channels are in the order of
 // WAVE files. config is AAC's number for the channels. It is 0 if the file
 // lists them itself, which the decoder does not tell: they are taken for the
-// usual ones of that many, so that 4 are two in front and two behind. The gains
-// are those of codec/opus.
+// usual ones of that many: 4 are two in front and two behind, and 7 have one
+// behind, which then comes before those at the sides. The gains are those of
+// codec/opus.
 func downmix(channels, config int) [][2]float32 {
 	const (
 		half   = 0.5
@@ -32,6 +33,9 @@ func downmix(channels, config int) [][2]float32 {
 		m = [][2]float32{left, right, mid, mid, sideL, sideR}
 	case 7:
 		m = [][2]float32{left, right, mid, mid, sideL, sideR, back}
+		if config == 0 {
+			m = [][2]float32{left, right, mid, mid, back, sideL, sideR}
+		}
 	case 8:
 		m = [][2]float32{left, right, mid, mid, sideL, sideR, sideL, sideR}
 	default:
