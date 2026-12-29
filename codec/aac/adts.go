@@ -131,6 +131,16 @@ func alike(b, other []byte) bool {
 	return b[0] == 0xff && b[1]&0xf6 == 0xf0 && b[1]&8 == other[1]&8 && b[2]&0xfd == other[2]&0xfd && b[3]&0xc0 == other[3]&0xc0
 }
 
+// follows reports whether after starts with a whole header of the same stream as
+// that in b.
+func follows(after, b []byte) bool {
+	if len(after) < adtsHeader || !alike(after, b) {
+		return false
+	}
+	_, err := aac.ParseADTS(after)
+	return err == nil
+}
+
 // blocks is how many units a frame has.
 func blocks(header []byte) int { return int(header[6]&3) + 1 }
 
@@ -166,12 +176,12 @@ func (s *adts) frame(b []byte) (int, error) {
 	}
 	if other {
 		// By itself it is junk.
-		if after := b[h.FrameLength:]; len(after) < adtsHeader || !alike(after, b) {
+		if !follows(b[h.FrameLength:], b) {
 			return 0, nil
 		}
 		return 0, unsupported("a stream that changes its format")
 	}
-	if after := b[h.FrameLength:]; len(after) == adtsHeader && !alike(after, b) && string(after[:3]) != "TAG" {
+	if after := b[h.FrameLength:]; len(after) == adtsHeader && !follows(after, b) && string(after[:3]) != "TAG" {
 		return 0, nil
 	}
 	if s.first == nil {
