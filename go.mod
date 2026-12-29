@@ -3,6 +3,7 @@ module github.com/ggstaxx/ggau
 go 1.27.0
 
 require (
+	github.com/VoiceBlender/rnnoise-go v0.4.0
 	github.com/ebitengine/purego v0.11.3
 	github.com/gen2brain/aac v0.2.1
 	github.com/hajimehoshi/go-mp3 v0.3.4

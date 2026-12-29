@@ -1,0 +1,216 @@
+// Package denoise takes background noise out of recorded speech: fans,
+// keyboards, street noise. It is a sink between a recorder and what is to
+// receive the clean sound, which may be a call or a file:
+//
+//	d := denoise.New(voice.NewSender(voice.SenderConfig{}, send))
+//	rec, err := call.Record(ctx, d)
+//
+// It uses the neural network of RNNoise, whose weights add about 3.5 MB to the
+// program. Only speech gets through; music does not.
+package denoise
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	rnnoise "github.com/VoiceBlender/rnnoise-go"
+	"github.com/VoiceBlender/rnnoise-go/model"
+	"github.com/ggstaxx/ggau"
+)
+
+// The network is trained on samples of this size.
+const fullScale = 32768
+
+var weights = sync.OnceValues(model.Load)
+
+// Denoiser is a [ggau.Sink] that passes on what it gets without the noise. The
+// sound comes out about 30 ms later, but on the same frames and with the same
+// times. Each channel is cleaned by itself; for a microphone one is enough.
+type Denoiser struct {
+	next   ggau.Sink
+	off    atomic.Bool
+	speech atomic.Uint32 // float32 bits
+
+	format   ggau.Format
+	channels []channel
+	hop      int // frames that go through the network at once
+	delay    int // frames that the network's output is late
+	out      []float32
+	mix      float32 // of the clean sound at the end of the last hop
+	failed   bool    // next returned an error
+
+	// The current run of audio without a gap.
+	began  bool
+	last   ggau.Block // the newest one, without samples
+	end    int64      // the frame after the last one received
+	at     int64      // the next frame to pass on
+	gap    int64      // to report before it
+	filled int        // frames waiting in channel.in
+	skip   int        // frames of output that come before the first of the run
+}
+
+type channel struct {
+	net     *rnnoise.Denoiser
+	in, out []float32
+	dry     []float32 // the input as late as the output: delay+hop frames
+}
+
+// New returns a Denoiser that writes to next and closes it.
+func New(next ggau.Sink) *Denoiser {
+	return &Denoiser{next: next, mix: 1}
+}
+
+// SetEnabled turns the noise reduction on, as it is at first, or off. It may be
+// called at any time from any goroutine. The delay stays the same, so nothing
+// is lost or repeated.
+func (d *Denoiser) SetEnabled(on bool) { d.off.Store(!on) }
+
+// Speech is how likely somebody is speaking right now, from 0 to 1. It also
+// works while the noise reduction is off, and may be called from any goroutine.
+func (d *Denoiser) Speech() float64 {
+	return float64(math.Float32frombits(d.speech.Load()))
+}
+
+// Start implements [ggau.Sink]. The sample rate must be at least 8 kHz.
+func (d *Denoiser) Start(f ggau.Format) error {
+	m, err := weights()
+	if err != nil {
+		return fmt.Errorf("denoise: %w", err)
+	}
+	d.format = f
+	d.channels = make([]channel, f.Channels)
+	for i := range d.channels {
+		net, err := rnnoise.New(rnnoise.Options{SampleRate: f.SampleRate, Model: m})
+		if err != nil {
+			return fmt.Errorf("denoise: %w", err)
+		}
+		d.hop, d.delay = net.FrameSize(), net.Delay()
+		d.channels[i] = channel{
+			net: net,
+			in:  make([]float32, d.hop),
+			out: make([]float32, d.hop),
+			dry: make([]float32, d.delay+d.hop),
+		}
+	}
+	d.out = make([]float32, d.hop*f.Channels)
+	return d.next.Start(f)
+}
+
+// WriteBlock implements [ggau.Sink].
+func (d *Denoiser) WriteBlock(b ggau.Block) error {
+	if d.began && (b.Gap > 0 || b.Epoch != d.last.Epoch || b.Frame != d.end) {
+		if err := d.finish(); err != nil {
+			return err
+		}
+	}
+	if !d.began {
+		d.began = true
+		d.at, d.gap, d.skip = b.Frame, b.Gap, d.delay
+	}
+	x := b.Samples
+	b.Samples = nil
+	d.last = b
+	frames := len(x) / d.format.Channels
+	d.end = b.Frame + int64(frames)
+	for len(x) > 0 {
+		n := min(frames, d.hop-d.filled)
+		for c := range d.channels {
+			in := d.channels[c].in[d.filled:][:n]
+			for i := range in {
+				v := x[i*d.format.Channels+c]
+				if !(v >= -math.MaxFloat32 && v <= math.MaxFloat32) {
+					v = 0 // the network would never forget it
+				}
+				in[i] = max(-1, min(v, 1)) * fullScale
+			}
+		}
+		x = x[n*d.format.Channels:]
+		frames -= n
+		if d.filled += n; d.filled == d.hop {
+			if err := d.process(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// process puts a full hop through the network and passes on what comes out.
+func (d *Denoiser) process() error {
+	var speech, target float32
+	if !d.off.Load() {
+		target = 1
+	}
+	step := (target - d.mix) / float32(d.hop)
+	for c := range d.channels {
+		ch := &d.channels[c]
+		copy(ch.dry, ch.dry[d.hop:])
+		copy(ch.dry[d.delay:], ch.in)
+		p, err := ch.net.Process(ch.out, ch.in)
+		if err != nil {
+			d.failed = true
+			return fmt.Errorf("denoise: %w", err)
+		}
+		speech = max(speech, p)
+		for i, clean := range ch.out {
+			dry := ch.dry[i]
+			d.out[i*len(d.channels)+c] = (dry + (clean-dry)*(d.mix+step*float32(i+1))) / fullScale
+		}
+	}
+	d.mix, d.filled = target, 0
+	d.speech.Store(math.Float32bits(speech))
+
+	skip := min(d.skip, d.hop)
+	d.skip -= skip
+	n := min(int64(d.hop-skip), d.end-d.at) // finish adds silence at the end
+	if n <= 0 {
+		return nil
+	}
+	b := ggau.Block{
+		Samples: d.out[skip*len(d.channels):][:int(n)*len(d.channels)],
+		Frame:   d.at, Gap: d.gap, Epoch: d.last.Epoch,
+	}
+	if !d.last.Time.IsZero() {
+		b.Time = d.last.Time.Add(-time.Duration(d.last.Frame-d.at) * time.Second / time.Duration(d.format.SampleRate))
+	}
+	d.at += n
+	d.gap = 0
+	if err := d.next.WriteBlock(b); err != nil {
+		d.failed = true
+		return err
+	}
+	return nil
+}
+
+// finish passes on what is still inside and forgets the sound so far.
+func (d *Denoiser) finish() error {
+	for d.at < d.end {
+		for _, ch := range d.channels {
+			clear(ch.in[d.filled:])
+		}
+		if err := d.process(); err != nil {
+			return err
+		}
+	}
+	for _, ch := range d.channels {
+		ch.net.Reset()
+		clear(ch.dry)
+	}
+	d.began, d.filled = false, 0
+	d.speech.Store(0)
+	return nil
+}
+
+// Close implements [ggau.Sink].
+func (d *Denoiser) Close() error {
+	var err error
+	if d.began && !d.failed {
+		err = d.finish()
+	}
+	d.speech.Store(0)
+	return errors.Join(err, d.next.Close())
+}

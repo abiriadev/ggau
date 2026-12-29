@@ -59,6 +59,7 @@ call.NewPlayer(peer).Play()
 | `codec/opus` | Ogg Opus reader |
 | `codec/aac` | AAC reader for `.m4a` and `.aac` |
 | `voice` | Opus packets to and from a session |
+| `voice/denoise` | takes noise out of recorded speech |
 | `peaks` | waveforms at every zoom level |
 | `ggautest` | virtual speakers, microphones and time |
 
