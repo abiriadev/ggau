@@ -574,9 +574,9 @@ func TestLoopback(t *testing.T) {
 		o := playSilence(t, b)
 
 		r := record(t, channels, 2*time.Second)
-		in, err := b.openInput(context.Background(), driver.InputConfig{
-			Channels: channels, Capture: r.capture, OnLost: notLost(t),
-		}, true)
+		in, err := b.OpenInput(context.Background(), driver.InputConfig{
+			Loopback: true, Channels: channels, Capture: r.capture, OnLost: notLost(t),
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
