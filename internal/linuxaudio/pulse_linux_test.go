@@ -829,4 +829,14 @@ func TestServerLoopback(t *testing.T) {
 	_, _, gone := openLoop(t, b, "usb", 1)
 	s.pactl("unload-module", usb)
 	waitLost(t, gone, driver.ErrNoDevice)
+
+	// The one that follows the default goes on with the next, though for a
+	// moment there may be none.
+	usb = s.load("module-null-sink sink_name=usb" + nullArgs)
+	s.eventually("usb", func() bool { l, _ := s.try("list", "short", "sinks"); return strings.Contains(l, "\tusb\t") })
+	s.pactl("set-default-sink", "usb")
+	s.eventually("the default", func() bool { d, _ := s.try("get-default-sink"); return strings.TrimSpace(d) == "usb" })
+	_, _, next := openLoop(t, b, "", 1)
+	s.pactl("unload-module", usb)
+	waitLost(t, next, driver.ErrDeviceChanged)
 }
