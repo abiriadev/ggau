@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -57,6 +58,8 @@ type channel struct {
 	net     *rnnoise.Denoiser
 	in, out []float32
 	dry     []float32 // the input as late as the output: delay+hop frames
+	dither  uint32    // the state of a random generator
+	silent  int       // hops of digital silence so far
 }
 
 // New returns a Denoiser that writes to next and closes it.
@@ -94,6 +97,8 @@ func (d *Denoiser) Start(f ggau.Format) error {
 			in:  make([]float32, d.hop),
 			out: make([]float32, d.hop),
 			dry: make([]float32, d.delay+d.hop),
+
+			dither: 1,
 		}
 	}
 	d.out = make([]float32, d.hop*f.Channels)
@@ -150,8 +155,21 @@ func (d *Denoiser) process() error {
 		ch := &d.channels[c]
 		copy(ch.dry, ch.dry[d.hop:])
 		copy(ch.dry[d.delay:], ch.in)
+		ch.silent++
+		if slices.ContainsFunc(ch.in, func(v float32) bool { return v != 0 }) {
+			ch.silent = 0
+		}
 		for i, v := range ch.in {
-			ch.in[i] = max(-1, min(v, 1)) * fullScale
+			if ch.silent > 3 {
+				break // the network may rest
+			}
+			// On digital silence the network stops, and its last input comes
+			// out with all its noise. Noise of 2 of 32768 steps, which is
+			// taken out like any other, keeps it going until only that is left.
+			ch.dither ^= ch.dither << 13
+			ch.dither ^= ch.dither >> 17
+			ch.dither ^= ch.dither << 5
+			ch.in[i] = max(-1, min(v, 1))*fullScale + float32(int32(ch.dither))/(1<<30)
 		}
 		p, err := ch.net.Process(ch.out, ch.in)
 		if err != nil {
