@@ -412,6 +412,12 @@ func TestMP4Forms(t *testing.T) {
 			f.entries = [][]byte{box("enca", make([]byte, 28)), f.entryBox()}
 			f.entry = 2
 		}, 0},
+		// It changes its format, but it is not the one to be read.
+		"other audio in front": {func(f *film) {
+			f.other = box("trak", box("mdia", box("hdlr", u32(0), u32(0), []byte("soun"), make([]byte, 12)), box("minf", box("stbl",
+				box("stsd", u32(0), u32(2), box("alac", make([]byte, 28)), box("lpcm", make([]byte, 28))),
+				box("stsc", u32(0), u32(2), u32(1), u32(1), u32(1), u32(2), u32(1), u32(2))))))
+		}, 0},
 		"a long edit": {func(f *film) { f.elst = slices.Concat([]byte{1, 0, 0, 0}, u32(1), u64(0), u64(1024), u32(1<<16)) }, 1024},
 	} {
 		f := stereoFilm(t)
