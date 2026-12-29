@@ -107,6 +107,19 @@ func table(b []byte, size int) []byte {
 	return b[8 : 8+int(n)*size]
 }
 
+// isMP4 reports whether a file that starts with head is an MP4 file. Old ones of
+// QuickTime do not start with their type.
+func isMP4(head []byte) bool {
+	if len(head) < 8 {
+		return false
+	}
+	switch string(head[4:8]) {
+	case "ftyp", "moov", "mdat", "wide", "free", "skip":
+		return true
+	}
+	return false
+}
+
 func readMP4(in *input) (*mp4, error) {
 	base := in.at // the file may start later in what is read
 	size, err := in.size()

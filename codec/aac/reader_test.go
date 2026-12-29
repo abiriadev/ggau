@@ -366,6 +366,15 @@ func TestDamagedFormat(t *testing.T) {
 
 // An MP4 file may be written in other ways.
 func TestMP4Forms(t *testing.T) {
+	// Old QuickTime files do not start with their type.
+	whole := stereoFilm(t).bytes()
+	for _, first := range [][]byte{box("free", make([]byte, 8)), slices.Concat(box("wide"), box("skip"))} {
+		data := slices.Concat(first, whole[16:])
+		x := readAll(t, open(t, bytes.NewReader(data)), 4096)
+		if len(x) != 2*1024*len(stereoFilm(t).units) {
+			t.Errorf("after %q: %d samples", first, len(x))
+		}
+	}
 	want := readAll(t, open(t, bytes.NewReader(stereoFilm(t).bytes())), 4096)
 	if stream := readAll(t, open(t, bytes.NewReader(load(t, "stereo.aac"))), 4096); apart(want, stream) != 0 {
 		t.Fatal("not the same as the ADTS stream")
