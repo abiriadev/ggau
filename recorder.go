@@ -19,7 +19,8 @@ const (
 	// Playback is all that an output device plays, this app's own sound
 	// included, as when a screen is shared or recorded. It works on Windows,
 	// and on Linux with PulseAudio or PipeWire; elsewhere Record fails with
-	// ErrUnsupported. On Windows nothing comes while nothing plays.
+	// ErrUnsupported. On Windows nothing comes while nothing plays. The
+	// device's volume may count too, so that a muted one gives silence.
 	Playback
 )
 

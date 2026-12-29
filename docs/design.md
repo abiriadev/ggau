@@ -232,11 +232,11 @@ stats, err := rec.Stop() // 남은 버퍼를 쓰고 Sink를 닫는다. 길이와
 
 형식의 기본값은 48kHz 모노이며 `RecordConfig`로 바꿀 수 있다. 정해진 형식은 `Sink.Start`로 전달한다. WAV는 누락 구간을 무음으로 채워 시간축을 지킨다. 음성 처리를 거치지 않은 원음을 기록한다. 파일로 남기면서 파형도 그리려면 `ggau.Tee(file, peaks)`로 묶는다. 하나가 실패하면 녹음 전체가 끝난다.
 
-`RecordConfig{Source: ggau.Playback}`는 마이크 대신 출력 장치가 내는 소리를 녹음한다. 화면 공유에 소리를 함께 보낼 때 쓴다. 이 앱이 낸 소리도 들어간다. `Device`는 출력 장치의 ID이고, 비워 두면 기본 출력을 따라간다.
+`RecordConfig{Source: ggau.Playback}`는 마이크 대신 출력 장치가 내는 소리를 녹음한다. 화면 공유에 소리를 함께 보낼 때 쓴다. 이 앱이 낸 소리도 들어간다. `Device`는 출력 장치의 ID이고, 비워 두면 기본 출력을 따라간다. 장치의 볼륨과 음소거가 녹음에도 적용될 수 있다. 가상 sink에서는 PulseAudio와 PipeWire 모두 그랬다.
 
 | 플랫폼 | 방법 |
 |---|---|
-| Windows | WASAPI 루프백. 아무것도 재생하지 않는 동안에는 데이터가 오지 않는다. |
+| Windows | WASAPI 루프백. 아무것도 재생하지 않는 동안에는 데이터가 오지 않는다. 그 시간이 누락 구간으로 잡히는지는 **미확인**이다. 실제 장치에서 시험하지 않았다. |
 | Linux | PulseAudio와 PipeWire에서 sink의 monitor. sink가 사라졌을 때 서버가 스트림을 마이크로 옮기지 못하게 `NoMove`로 연다. ALSA만 있으면 `ErrUnsupported`다. |
 | macOS, 웹 | 아직 없다. `ErrUnsupported`를 돌려준다. |
 
