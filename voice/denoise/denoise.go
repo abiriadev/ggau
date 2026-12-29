@@ -96,19 +96,21 @@ func (d *Denoiser) Speech() float64 {
 // a multiple of 100 Hz, or close to one as 11025 Hz is; with others the error is
 // [ggau.ErrUnsupported].
 func (d *Denoiser) Start(f ggau.Format) error {
+	if !f.Valid() {
+		return fmt.Errorf("denoise: %d Hz with %d channels: %w", f.SampleRate, f.Channels, ggau.ErrUnsupported)
+	}
 	m, err := weights()
 	if err != nil {
 		return fmt.Errorf("denoise: %w", err)
 	}
-	d.format = f
-	d.channels = make([]channel, f.Channels)
-	for i := range d.channels {
+	channels := make([]channel, f.Channels)
+	for i := range channels {
 		net, err := rnnoise.New(rnnoise.Options{SampleRate: f.SampleRate, Model: m})
 		if err != nil {
 			return fmt.Errorf("denoise: %w: %w", ggau.ErrUnsupported, err)
 		}
 		d.hop, d.delay = net.FrameSize(), net.Delay()
-		d.channels[i] = channel{
+		channels[i] = channel{
 			net: net,
 			in:  make([]float32, d.hop),
 			out: make([]float32, d.hop),
@@ -117,12 +119,16 @@ func (d *Denoiser) Start(f ggau.Format) error {
 			dither: 1,
 		}
 	}
+	d.format, d.channels = f, channels
 	d.out = make([]float32, d.hop*f.Channels)
 	return d.next.Start(f)
 }
 
 // WriteBlock implements [ggau.Sink].
 func (d *Denoiser) WriteBlock(b ggau.Block) error {
+	if d.channels == nil {
+		return errors.New("denoise: not started")
+	}
 	if d.began && (b.Gap > 0 || b.Epoch != d.last.Epoch || b.Frame != d.end) {
 		if err := d.finish(); err != nil {
 			return err
