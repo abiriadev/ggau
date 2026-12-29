@@ -120,7 +120,6 @@ func TestOffIsExact(t *testing.T) {
 			s := &sink{t: t}
 			d := New(s)
 			d.SetEnabled(false)
-			d.mix = 0
 			run(t, d, f, x, 480, 7, 1023)
 			if s.closes != 1 || s.format != f || len(s.samples) != len(x) {
 				t.Fatalf("%v: %d samples of %d, closed %d times", f, len(s.samples), len(x), s.closes)
@@ -221,7 +220,6 @@ func TestGaps(t *testing.T) {
 	s := &sink{t: t, origin: time.Unix(1000, 0)}
 	d := New(s)
 	d.SetEnabled(false)
-	d.mix = 0
 	check(t, d.Start(ggau.Format{SampleRate: rate, Channels: 1}))
 	write := func(from, to, frame, gap int64, epoch int) {
 		check(t, d.WriteBlock(ggau.Block{
@@ -339,7 +337,6 @@ func TestOffKeepsLoud(t *testing.T) {
 	s := &sink{t: t}
 	d := New(s)
 	d.SetEnabled(false)
-	d.mix = 0
 	run(t, d, ggau.Format{SampleRate: rate, Channels: 1}, x, 480)
 	for i := range x {
 		if s.samples[i] != x[i] {
@@ -387,6 +384,24 @@ func TestSpeechGoesStale(t *testing.T) {
 			t.Errorf("speech by %v when the voice is back", p)
 		}
 	})
+}
+
+// Turned off or on while nothing comes, it does not fade.
+func TestSwitchInGap(t *testing.T) {
+	s := &sink{t: t}
+	d := New(s)
+	check(t, d.Start(ggau.Format{SampleRate: rate, Channels: 1}))
+	x := noise(4800, 0.1)
+	check(t, d.WriteBlock(ggau.Block{Samples: x}))
+	d.SetEnabled(false)
+	check(t, d.WriteBlock(ggau.Block{Samples: x, Frame: 4900, Gap: 100}))
+	check(t, d.Close())
+	// The end of the first block is still inside when it is turned off.
+	for i, v := range s.samples[4800:] {
+		if v != x[i] {
+			t.Fatalf("sample %d is %v, want %v", i, v, x[i])
+		}
+	}
 }
 
 // A frame without all its channels is left out.
