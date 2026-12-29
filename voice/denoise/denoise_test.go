@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ggstaxx/ggau"
@@ -357,4 +358,25 @@ func TestQuietEnds(t *testing.T) {
 			}
 		}
 	}
+}
+
+// When a device is lost, nothing comes for a while and nobody speaks.
+func TestSpeechGoesStale(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := New(discard{})
+		check(t, d.Start(ggau.Format{SampleRate: rate, Channels: 1}))
+		x := vowels(2 * rate)[:rate/4]
+		check(t, d.WriteBlock(ggau.Block{Samples: x}))
+		if p := d.Speech(); p < 0.5 {
+			t.Fatalf("a voice is speech by %v", p)
+		}
+		time.Sleep(time.Second)
+		if p := d.Speech(); p != 0 {
+			t.Errorf("speech by %v a second later", p)
+		}
+		check(t, d.WriteBlock(ggau.Block{Samples: x, Frame: int64(len(x))}))
+		if p := d.Speech(); p < 0.5 {
+			t.Errorf("speech by %v when the voice is back", p)
+		}
+	})
 }
