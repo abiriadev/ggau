@@ -20,7 +20,8 @@ const DefaultStereoBitrate = 96000
 // SenderConfig configures a [Sender]. The zero value is ready to use.
 type SenderConfig struct {
 	// Bitrate is in bits per second, 6000 to 510000. 0 means DefaultBitrate, or
-	// DefaultStereoBitrate for two channels.
+	// DefaultStereoBitrate for two channels. Two channels need at least 32000
+	// to stay apart: with much less, both get the same sound.
 	Bitrate int
 	// Channels is 1 or 2, and 0 means 1. Speech needs only one. Two are for
 	// music, or the sound of a shared screen.
