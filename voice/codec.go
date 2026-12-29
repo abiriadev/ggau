@@ -16,24 +16,26 @@ const (
 )
 
 type encoder interface {
-	// encode turns frameSize samples into one packet.
+	// encode turns frameSize frames into one packet.
 	encode(dst []byte, pcm []float32) (int, error)
 }
 
 type decoder interface {
-	// duration is the packet's length in samples, or 0 if it is malformed.
+	// duration is the packet's length in frames, or 0 if it is malformed.
 	duration(payload []byte) int
+	// decode returns how many frames it wrote.
 	decode(dst []float32, payload []byte) (int, error)
-	// conceal invents the frameSize samples that follow the last output.
+	// conceal invents the frameSize frames that follow the last output.
 	conceal(dst []float32) error
 	reset()
 }
 
 type opusEncoder struct{ enc *opus.Encoder }
 
-func newOpusEncoder(bitrate int) (encoder, error) {
+func newOpusEncoder(bitrate, channels int) (encoder, error) {
 	enc, err := opus.NewEncoder(
 		opus.WithBitrate(bitrate),
+		opus.WithChannels(channels),
 		opus.WithApplication(opus.ApplicationVoIP),
 		opus.WithVBR(true),
 	)
@@ -46,11 +48,12 @@ func (e opusEncoder) encode(dst []byte, pcm []float32) (int, error) {
 
 type opusDecoder struct {
 	dec opus.Decoder
-	pcm [frameSize]int16
+	ch  int
+	pcm []int16
 }
 
-func newOpusDecoder() *opusDecoder {
-	d := &opusDecoder{dec: opus.NewDecoder()}
+func newOpusDecoder(channels int) *opusDecoder {
+	d := &opusDecoder{dec: opus.NewDecoder(), ch: channels, pcm: make([]int16, frameSize*channels)}
 	d.reset()
 	return d
 }
@@ -62,7 +65,7 @@ func (d *opusDecoder) decode(dst []float32, p []byte) (int, error) {
 	if err == nil && n <= 0 {
 		err = errors.New("empty packet")
 	}
-	if err == nil && !bound(dst[:n]) {
+	if err == nil && !bound(dst[:n*d.ch]) {
 		d.reset() // or it might never recover
 	}
 	return n, err
@@ -86,7 +89,7 @@ func bound(x []float32) (finite bool) {
 }
 
 func (d *opusDecoder) conceal(dst []float32) error {
-	if err := d.dec.DecodePLC(d.pcm[:]); err != nil {
+	if err := d.dec.DecodePLC(d.pcm); err != nil {
 		return err
 	}
 	for i, v := range d.pcm {
@@ -97,7 +100,7 @@ func (d *opusDecoder) conceal(dst []float32) error {
 
 func (d *opusDecoder) reset() {
 	// The arguments are constants the decoder supports.
-	_ = d.dec.Init(sampleRate, 1)
+	_ = d.dec.Init(sampleRate, d.ch)
 }
 
 // opusDuration reads the length from the header (RFC 6716, section 3.1).

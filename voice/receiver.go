@@ -20,6 +20,9 @@ type ReceiverConfig struct {
 	// At most 64 packets are held, which limits the delay for packets shorter
 	// than 10 ms.
 	MinDelay, MaxDelay time.Duration
+	// Channels is how many to play, 1 or 2, whatever the packets have. 0
+	// means 1.
+	Channels int
 }
 
 // Stats describes a [Receiver] so far.
@@ -71,16 +74,17 @@ type slot struct {
 	payload []byte
 }
 
-// Receiver plays the packets of one remote talker as mono 48 kHz audio. It
+// Receiver plays the packets of one remote talker as 48 kHz audio. It
 // implements [ggau.Source] and [ggau.Live], never ends, and is silent while
 // the talker is. Its methods may be called from any goroutine.
 type Receiver struct {
 	mu    sync.Mutex
 	dec   decoder
+	ch    int
 	rs    *mix.Resampler
 	stats Stats
 
-	minDelay, maxDelay float64 // samples, like all times here
+	minDelay, maxDelay float64 // frames, like all times here
 
 	// Packets by sequence number. Those from head to last are still to play.
 	slots      [slots]slot
@@ -94,7 +98,7 @@ type Receiver struct {
 	oldAt      float64 // when old packets began to come and no others
 
 	epoch  time.Time
-	out    int64   // samples given to the reader
+	out    int64   // frames given to the reader
 	block  float64 // recent size of one read
 	media  extent  // arrival minus timestamp
 	clock  extent  // arrival minus out
@@ -106,13 +110,13 @@ type Receiver struct {
 	seenAt  float64
 	stalled bool
 
-	cursor    int64     // timestamp of the next sample to decode
+	cursor    int64     // timestamp of the next frame to decode
 	pcm       []float32 // decoded but not yet resampled
-	mem       [frameSize + maxFrame + maxLag]float32
-	tail      [overlap]float32 // audio to fade from into the next chunk
+	mem       []float32
+	tail      []float32 // audio to fade from into the next chunk
 	tailed    bool
 	switching bool // the stream was replaced
-	run       int  // samples concealed in a row
+	run       int  // frames concealed in a row
 	quiet     bool // concealment has faded out, or nothing has played
 	pause     silence
 	since     int // chunks since the delay was last changed
@@ -124,16 +128,24 @@ var (
 )
 
 // NewReceiver returns a Receiver for one talker.
-func NewReceiver(cfg ReceiverConfig) *Receiver { return newReceiver(cfg, newOpusDecoder()) }
+func NewReceiver(cfg ReceiverConfig) *Receiver {
+	return newReceiver(cfg, newOpusDecoder(channels(cfg)))
+}
+
+func channels(cfg ReceiverConfig) int { return min(max(cfg.Channels, 1), 2) }
 
 func newReceiver(cfg ReceiverConfig, dec decoder) *Receiver {
 	if cfg.MaxDelay <= 0 {
 		cfg.MaxDelay = DefaultMaxDelay
 	}
 	most := min(cfg.MaxDelay.Seconds(), 0.5) * sampleRate
+	ch := channels(cfg)
 	return &Receiver{
 		dec:      dec,
-		rs:       mix.NewResampler(1, sampleRate, sampleRate),
+		ch:       ch,
+		rs:       mix.NewResampler(ch, sampleRate, sampleRate),
+		mem:      make([]float32, (frameSize+maxFrame+maxLag)*ch),
+		tail:     make([]float32, overlap*ch),
 		maxDelay: most,
 		minDelay: min(max(cfg.MinDelay.Seconds(), 0)*sampleRate, most),
 		media:    newExtent(4 * sampleRate),
@@ -145,7 +157,7 @@ func newReceiver(cfg ReceiverConfig, dec decoder) *Receiver {
 }
 
 // Format implements [ggau.Source].
-func (r *Receiver) Format() ggau.Format { return ggau.Format{SampleRate: sampleRate, Channels: 1} }
+func (r *Receiver) Format() ggau.Format { return ggau.Format{SampleRate: sampleRate, Channels: r.ch} }
 
 // MaxReadAhead implements [ggau.Live].
 func (r *Receiver) MaxReadAhead() time.Duration { return 20 * time.Millisecond }
@@ -422,7 +434,7 @@ func (r *Receiver) delay() float64 {
 	if math.IsInf(clock, 0) {
 		return r.target()
 	}
-	position := float64(r.cursor) - float64(len(r.pcm)) - r.rs.Delay()
+	position := float64(r.cursor) - float64(len(r.pcm)/r.ch) - r.rs.Delay()
 	return clock - r.media.min() + float64(r.out) - position
 }
 
@@ -434,22 +446,23 @@ func (r *Receiver) target() float64 {
 func (r *Receiver) ReadFrames(_ context.Context, dst []float32) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if n := float64(len(dst)); n > r.block {
+	frames := len(dst) / r.ch
+	if n := float64(frames); n > r.block {
 		r.block = n
 	} else {
 		r.block += (n - r.block) / 64
 	}
-	for w := 0; w < len(dst); {
+	for w := 0; w < frames; {
 		if len(r.pcm) == 0 {
 			r.pcm = r.step()
-			r.follow(len(r.pcm))
+			r.follow(len(r.pcm) / r.ch)
 		}
-		n, used := r.rs.Process(dst[w:], r.pcm)
-		r.pcm = r.pcm[used:]
+		n, used := r.rs.Process(dst[w*r.ch:frames*r.ch], r.pcm)
+		r.pcm = r.pcm[used*r.ch:]
 		r.out += int64(n)
 		w += n
 	}
-	return len(dst), nil
+	return frames, nil
 }
 
 // follow moves the resampler toward the estimated drift.
@@ -468,7 +481,7 @@ func (r *Receiver) step() []float32 {
 		if !r.quiet {
 			x := r.conceal(frameSize)
 			for i := range x {
-				x[i] *= 1 - float32(i)/float32(len(x))
+				x[i] *= 1 - float32(i/r.ch)/frameSize
 			}
 			r.rest()
 			r.dec.reset()
@@ -506,10 +519,10 @@ func (r *Receiver) step() []float32 {
 	return r.play(s, extra)
 }
 
-// idle returns n samples of silence. As nobody can hear it, the delay may
+// idle returns n frames of silence. As nobody can hear it, the delay may
 // change freely, but not past the next packet.
 func (r *Receiver) idle(n int, extra int64) []float32 {
-	x := r.mem[:n]
+	x := r.mem[:n*r.ch]
 	clear(x)
 	move := int64(n)
 	if extra > 0 {
@@ -551,9 +564,9 @@ func (r *Receiver) prepareTail() {
 	if r.quiet || r.tailed {
 		return
 	}
-	x := r.mem[:frameSize]
+	x := r.mem[:frameSize*r.ch]
 	if r.dec.conceal(x) == nil {
-		copy(r.tail[:], x)
+		copy(r.tail, x)
 		r.tailed = true
 	}
 }
@@ -562,7 +575,7 @@ func (r *Receiver) play(s *slot, extra float64) []float32 {
 	r.pass(s.seq)
 	r.head, r.fresh = s.seq+1, false
 	s.state = played
-	n, err := r.dec.decode(r.mem[:maxFrame], s.payload)
+	n, err := r.dec.decode(r.mem[:maxFrame*r.ch], s.payload)
 	if err != nil {
 		r.stats.Invalid++
 		r.cursor = s.ts + int64(s.dur)
@@ -575,7 +588,7 @@ func (r *Receiver) play(s *slot, extra float64) []float32 {
 		if t == nil || t.seq != r.head || t.ts != r.cursor {
 			break
 		}
-		m, err := r.dec.decode(r.mem[n:n+maxFrame], t.payload)
+		m, err := r.dec.decode(r.mem[n*r.ch:(n+maxFrame)*r.ch], t.payload)
 		if err != nil {
 			break // it fails again when its turn comes
 		}
@@ -583,7 +596,7 @@ func (r *Receiver) play(s *slot, extra float64) []float32 {
 		r.cursor += int64(m)
 		n += m
 	}
-	x := r.mem[:n]
+	x := r.mem[:n*r.ch]
 	r.join(x)
 	r.quiet, r.run = false, 0
 	return r.adjust(x, extra)
@@ -600,9 +613,9 @@ func (r *Receiver) join(x []float32) {
 		from = 0
 	}
 	if from < 1 {
-		m := min(len(x), overlap)
+		m := min(len(x), overlap*r.ch)
 		for i := range m {
-			x[i] *= from + (1-from)*float32(i)/float32(m)
+			x[i] *= from + (1-from)*float32(i/r.ch)/float32(m/r.ch)
 		}
 	}
 }
@@ -613,37 +626,37 @@ func (r *Receiver) blend(x []float32) {
 		return
 	}
 	r.tailed = false
-	m := min(len(x), overlap)
+	m := min(len(x), overlap*r.ch)
 	for i := range m {
-		x[i] = r.tail[i] + (x[i]-r.tail[i])*float32(i)/float32(m)
+		x[i] = r.tail[i] + (x[i]-r.tail[i])*float32(i/r.ch)/float32(m/r.ch)
 	}
 }
 
-// fade is the gain after concealing the given number of samples.
+// fade is the gain after concealing the given number of frames.
 func fade(run int) float32 {
 	return min(max(1-float32(run-fadeStart)/(fadeEnd-fadeStart), 0), 1)
 }
 
-// conceal invents n samples, at most one frame.
+// conceal invents n frames, at most one packet.
 func (r *Receiver) conceal(n int) []float32 {
-	x := r.mem[:frameSize]
+	x := r.mem[:frameSize*r.ch]
 	if r.quiet || r.run >= fadeEnd || r.dec.conceal(x) != nil {
 		r.rest()
-		clear(x[:n])
-		return x[:n]
+		clear(x[:n*r.ch])
+		return x[:n*r.ch]
 	}
 	r.blend(x)
 	for i := range x {
-		x[i] *= fade(r.run + i)
+		x[i] *= fade(r.run + i/r.ch)
 	}
 	if n < frameSize {
-		clear(r.tail[:])
-		copy(r.tail[:], x[n:])
+		clear(r.tail)
+		copy(r.tail, x[n*r.ch:])
 		r.tailed = true
 	}
 	r.run += n
 	r.stats.Concealed += duration(float64(n))
-	return x[:n]
+	return x[:n*r.ch]
 }
 
 // adjust moves the delay toward the target by leaving out or repeating a bit
@@ -652,7 +665,7 @@ func (r *Receiver) conceal(n int) []float32 {
 func (r *Receiver) adjust(x []float32, extra float64) []float32 {
 	paused := r.pause.check(x)
 	r.since++
-	limit := min(len(x)-overlap, maxLag)
+	limit := min(len(x)/r.ch-overlap, maxLag)
 	if limit < minLag {
 		return x
 	}
@@ -661,19 +674,19 @@ func (r *Receiver) adjust(x []float32, extra float64) []float32 {
 		lag := int(min(math.Abs(extra), float64(limit)))
 		r.since = 0
 		if extra > 0 {
-			return shorten(x, lag)
+			return shorten(x, lag, r.ch)
 		}
-		return lengthen(x, lag)
+		return lengthen(x, lag, r.ch)
 	case paused:
 	case extra < -tooShort && r.since >= 2:
-		if lag, match := similar(x, limit); match > 0.5 {
+		if lag, match := similar(x, limit, r.ch); match > 0.5 {
 			r.since = 0
-			return lengthen(x, lag)
+			return lengthen(x, lag, r.ch)
 		}
 	case extra > 20*ms && r.since >= 3 || extra > 60*ms:
-		if lag, match := similar(x, limit); match > 0.6 {
+		if lag, match := similar(x, limit, r.ch); match > 0.6 {
 			r.since = 0
-			return shorten(x, lag)
+			return shorten(x, lag, r.ch)
 		}
 	}
 	return x
