@@ -117,7 +117,28 @@ func (s *pulseStream) duplex() bool { return s.out != nil && s.in != nil }
 // cancels tells whether the stream should run on an echo canceller if it can.
 func (s *pulseStream) cancels() bool { return s.duplex() && s.cfg.echo != driver.EchoOff }
 
-func (s *pulseStream) defaults() (defaults, error) { return s.conn.defaults(s.out != nil, s.in != nil) }
+// loops tells whether the stream records what a sink plays.
+func (s *pulseStream) loops() bool { return s.in != nil && s.in.cfg.loopback }
+
+func (s *pulseStream) defaults() (defaults, error) {
+	return s.conn.defaults(s.out != nil || s.loops(), s.in != nil && !s.loops())
+}
+
+// monitor returns the source that has what the sink to be recorded plays.
+func (s *pulseStream) monitor(def defaults) (string, error) {
+	name := cmp.Or(s.in.cfg.device, def.sink)
+	if name == "" {
+		return "", fmt.Errorf("%w: no default sink", driver.ErrNoDevice)
+	}
+	sink, err := s.conn.sink(proto.Undefined, name)
+	if err != nil {
+		return "", err
+	}
+	if isDummy(sink) || sink.MonitorSourceName == "" {
+		return "", fmt.Errorf("%w: sink %q has no monitor", driver.ErrNoDevice, name)
+	}
+	return sink.MonitorSourceName, nil
+}
 
 // present fails when a device that the stream is meant for does not exist.
 func (s *pulseStream) present(def defaults) error {
@@ -129,6 +150,10 @@ func (s *pulseStream) present(def defaults) error {
 	}
 	if s.in == nil {
 		return nil
+	}
+	if s.loops() {
+		_, err := s.monitor(def)
+		return err
 	}
 	if s.in.cfg.device == "" {
 		return checkMicrophone(s.conn, def)
@@ -192,7 +217,13 @@ func (s *pulseStream) open(c *pulseConn) error {
 		}
 	}
 	if s.in != nil {
-		if err := s.in.create(c, cmp.Or(s.pair.source, s.in.cfg.device), s.props()); err != nil {
+		source := cmp.Or(s.pair.source, s.in.cfg.device)
+		if s.loops() {
+			if source, err = s.monitor(s.def); err != nil {
+				return err
+			}
+		}
+		if err := s.in.create(c, source, s.props()); err != nil {
 			return err
 		}
 	}
@@ -292,8 +323,10 @@ func (i *pulseIn) create(c *pulseConn, source string, props proto.PropList) erro
 		BufferMaxLength:    byteCount(2*time.Second, i.cfg.channels),
 		BufferFragSize:     byteCount(i.cfg.period, i.cfg.channels),
 		DirectOnInputIndex: proto.Undefined,
-		AdjustLatency:      true,
-		Properties:         props,
+		// When the sink goes away, the server must not go on with a microphone.
+		NoMove:        i.cfg.loopback,
+		AdjustLatency: true,
+		Properties:    props,
 	}
 	req.SampleSpec, req.ChannelMap, req.ChannelVolumes = spec(i.cfg.channels)
 	var r proto.CreateRecordStreamReply
@@ -623,6 +656,12 @@ func (s *pulseStream) follow(old defaults, wasPaired bool) error {
 	}
 	if o := s.out; o != nil && o.cfg.device == "" && leftBehind(s.conn.follows, o.device, old.sinkIndex, s.def.sinkIndex) {
 		return changed("sink", s.def.sink)
+	}
+	if s.loops() {
+		if s.in.cfg.device == "" && s.def.sink != old.sink {
+			return changed("sink", s.def.sink) // a monitor is not followed by the server
+		}
+		return nil
 	}
 	if i := s.in; i != nil && i.cfg.device == "" && leftBehind(s.conn.follows, i.device, old.sourceIndex, s.def.sourceIndex) {
 		return changed("source", s.def.source)
