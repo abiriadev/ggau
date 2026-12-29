@@ -382,7 +382,7 @@ func (f *mp4) readTables(stbl []byte, base, end int64) error {
 	var n, after int64 // units so far, and those after the end since the last one
 	missing := 0
 	for c := range chunks(stbl) {
-		c.at += base
+		c.at = base + min(c.at, end-base) // it cannot overflow
 		for range c.units {
 			if n == count {
 				break
