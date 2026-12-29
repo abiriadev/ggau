@@ -15,6 +15,10 @@ const (
 	// maxJunk is how much other data is passed over to find the first frame,
 	// besides a tag, and those of a stream that are read to learn the format.
 	maxJunk = 1 << 20
+	// maxTags is how many ID3v2 tags may be in front, and maxTagged how many
+	// bytes they may have together. They may have pictures in them.
+	maxTags   = 16
+	maxTagged = 64 << 20
 	// indexEvery is how many frames there are for each one in the index.
 	indexEvery = 32
 )
@@ -48,12 +52,8 @@ type adts struct {
 
 func newADTS(ctx context.Context, in *input) (*adts, error) {
 	s := &adts{in: in, total: -1}
-	for {
-		if found, err := s.skipTag(); err != nil {
-			return nil, err
-		} else if !found {
-			break
-		}
+	if err := s.skipTags(); err != nil {
+		return nil, err
 	}
 	_, n, err := s.next(ctx)
 	if err == io.EOF {
@@ -83,26 +83,47 @@ func newADTS(ctx context.Context, in *input) (*adts, error) {
 	return s, err
 }
 
-// skipTag passes over an ID3v2 tag and reports whether there was one.
-func (s *adts) skipTag() (bool, error) {
+// skipTags passes over the ID3v2 tags in front. NewReader cannot be canceled,
+// and a stream may have no end of them.
+func (s *adts) skipTags() error {
+	left := maxTagged
+	for range maxTags + 1 {
+		size, err := s.tag()
+		if err != nil || size == 0 {
+			return err
+		}
+		if left -= size; left < 0 {
+			return errJunk
+		}
+		if s.in.s != nil {
+			err = s.in.seek(s.in.at + int64(size))
+		} else {
+			err = s.in.skip(size)
+		}
+		if err == io.EOF {
+			return nil // it is cut off, and there is no frame
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return errJunk
+}
+
+// tag returns the size of the ID3v2 tag that is next, or 0 if there is none.
+func (s *adts) tag() (int, error) {
 	b, err := s.in.br.Peek(10)
 	if err != nil && err != io.EOF {
-		return false, err
+		return 0, err
 	}
 	if len(b) < 10 || string(b[:3]) != "ID3" || (b[6]|b[7]|b[8]|b[9])&0x80 != 0 {
-		return false, nil
+		return 0, nil
 	}
 	size := 10 + (int(b[6])<<21 | int(b[7])<<14 | int(b[8])<<7 | int(b[9]))
 	if b[5]&0x10 != 0 {
 		size += 10 // a footer
 	}
-	if s.in.s != nil {
-		return true, s.in.seek(s.in.at + int64(size))
-	}
-	if err := s.in.skip(size); err != io.EOF {
-		return true, err
-	}
-	return true, nil
+	return size, nil
 }
 
 // alike reports whether b starts with a header of the same stream as another.
