@@ -205,7 +205,8 @@ func (d *Reader) probe(ctx context.Context) error {
 
 // withoutSBR returns c for a decoder that leaves out the upper half of the
 // spectrum, which HE-AAC adds, if units with it come later. It would give twice
-// as much audio for them. c stays if it is of a form that this cannot say.
+// as much audio for them. c stays if it is of a form that this cannot say, such as
+// one that lists its channels: then such units become silence.
 func withoutSBR(c aac.Config) aac.Config {
 	if c.ObjectType > 4 || c.ChannelConfig == 0 {
 		return c
@@ -344,7 +345,9 @@ func renew(dec *aac.Decoder, config aac.Config) (*aac.Decoder, error) {
 }
 
 // SeekFrame implements ggau.Seeker. A frame past the end moves to the end. It
-// fails with ErrUnsupported if the underlying reader cannot seek.
+// fails with ErrUnsupported if the underlying reader cannot seek. After another
+// error, a cancel on the way included, ReadFrames returns it until a seek
+// succeeds.
 func (d *Reader) SeekFrame(ctx context.Context, target int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
