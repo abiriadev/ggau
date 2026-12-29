@@ -19,7 +19,7 @@ func TestStretchKeepsTheWaveform(t *testing.T) {
 		period := sampleRate / hz
 		for _, longer := range []bool{false, true} {
 			x := wave(frameSize, hz)
-			lag, match := similar(x, maxLag)
+			lag, match := similar(x, maxLag, 1)
 			if match < 0.98 {
 				t.Fatalf("%v Hz: match %.3f at %d", hz, match, lag)
 			}
@@ -27,9 +27,9 @@ func TestStretchKeepsTheWaveform(t *testing.T) {
 				t.Errorf("%v Hz: lag %d is %.2f periods", hz, lag, n)
 			}
 			if longer {
-				x = lengthen(x, lag)
+				x = lengthen(x, lag, 1)
 			} else {
-				x = shorten(x, lag)
+				x = shorten(x, lag, 1)
 			}
 			want := frameSize - lag
 			if longer {

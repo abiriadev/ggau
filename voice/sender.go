@@ -14,9 +14,17 @@ import (
 // DefaultBitrate is the Sender's bitrate unless configured, in bits per second.
 const DefaultBitrate = 32000
 
+// DefaultStereoBitrate is that for two channels.
+const DefaultStereoBitrate = 96000
+
 // SenderConfig configures a [Sender]. The zero value is ready to use.
 type SenderConfig struct {
-	Bitrate int // bits per second, 6000 to 510000; 0 means DefaultBitrate
+	// Bitrate is in bits per second, 6000 to 510000. 0 means DefaultBitrate, or
+	// DefaultStereoBitrate for two channels.
+	Bitrate int
+	// Channels is 1 or 2, and 0 means 1. Speech needs only one. Two are for
+	// music, or the sound of a shared screen.
+	Channels int
 }
 
 // edge is the length of the ramps around lost audio, which avoid clicks.
@@ -34,6 +42,7 @@ type SenderStats struct {
 type Sender struct {
 	send    func(Packet)
 	bitrate int
+	ch      int
 	enc     encoder
 	in      ggau.Format
 	rs      *mix.Resampler // nil at 48 kHz
@@ -47,13 +56,13 @@ type Sender struct {
 	epoch   int
 	end     time.Time // when the last block ended; zero if unknown
 
-	pcm  [frameSize]float32 // the packet being filled
-	n    int
-	pos  int64 // position of pcm[0] at 48 kHz
-	ramp int   // samples of fade-in left
+	pcm  []float32 // the packet being filled, of frameSize frames
+	n    int       // how many it has
+	pos  int64     // position of pcm[0] at 48 kHz
+	ramp int       // frames of fade-in left
 
-	mono [1024]float32
-	out  [1500]byte
+	mixed [2048]float32
+	out   [1500]byte
 
 	statPackets atomic.Int64
 	statBytes   atomic.Int64
@@ -78,10 +87,14 @@ var _ ggau.Sink = (*Sender)(nil)
 // send returns. As RTP recommends, the sequence number and the timestamp start
 // at random values.
 func NewSender(cfg SenderConfig, send func(Packet)) *Sender {
-	s := &Sender{send: send, bitrate: cfg.Bitrate, seq: uint16(rand.Uint32()), origin: rand.Uint32()}
+	s := &Sender{send: send, bitrate: cfg.Bitrate, ch: max(cfg.Channels, 1), seq: uint16(rand.Uint32()), origin: rand.Uint32()}
 	if s.bitrate == 0 {
 		s.bitrate = DefaultBitrate
+		if s.ch == 2 {
+			s.bitrate = DefaultStereoBitrate
+		}
 	}
+	s.pcm = make([]float32, frameSize*min(s.ch, 2))
 	return s
 }
 
@@ -93,8 +106,11 @@ func (s *Sender) Start(f ggau.Format) error {
 	if s.send == nil {
 		return errors.New("voice: no function to send packets")
 	}
+	if s.ch > 2 {
+		return fmt.Errorf("voice: %d channels to send: %w", s.ch, ggau.ErrUnsupported)
+	}
 	if s.enc == nil {
-		enc, err := newOpusEncoder(s.bitrate)
+		enc, err := newOpusEncoder(s.bitrate, s.ch)
 		if err != nil {
 			return fmt.Errorf("voice: %w", err)
 		}
@@ -102,7 +118,7 @@ func (s *Sender) Start(f ggau.Format) error {
 	}
 	s.in = f
 	if f.SampleRate != sampleRate {
-		s.rs = mix.NewResampler(1, f.SampleRate, sampleRate)
+		s.rs = mix.NewResampler(s.ch, f.SampleRate, sampleRate)
 	}
 	return nil
 }
@@ -129,9 +145,9 @@ func (s *Sender) WriteBlock(b ggau.Block) error {
 	s.frames += n
 	s.statFrames.Add(n)
 	for src := b.Samples; len(src) >= s.in.Channels; {
-		mono, used := s.downmix(src)
+		x, used := s.convert(src)
 		src = src[used:]
-		if err := s.fill(mono); err != nil {
+		if err := s.fill(x); err != nil {
 			return err
 		}
 	}
@@ -156,7 +172,7 @@ func (s *Sender) lost(b ggau.Block) int64 {
 func (s *Sender) skip(lost int64) error {
 	if s.rs != nil {
 		for s.n < frameSize {
-			w := s.rs.Drain(s.pcm[s.n:])
+			w := s.rs.Drain(s.pcm[s.n*s.ch:])
 			if w == 0 {
 				break
 			}
@@ -168,9 +184,10 @@ func (s *Sender) skip(lost int64) error {
 		}
 		s.rs.Reset()
 	}
-	tail := s.pcm[max(0, s.n-edge):s.n]
+	tail := s.pcm[max(0, s.n-edge)*s.ch : s.n*s.ch]
+	n := len(tail) / s.ch
 	for i := range tail {
-		tail[i] *= float32(len(tail)-i-1) / float32(len(tail))
+		tail[i] *= float32(n-i/s.ch-1) / float32(n)
 	}
 	s.ramp = edge
 
@@ -182,7 +199,7 @@ func (s *Sender) skip(lost int64) error {
 	}
 	if s.n > 0 {
 		pad := min(gap, int64(frameSize-s.n))
-		clear(s.pcm[s.n : s.n+int(pad)])
+		clear(s.pcm[s.n*s.ch : (s.n+int(pad))*s.ch])
 		s.n += int(pad)
 		gap -= pad
 		if s.n < frameSize {
@@ -196,38 +213,46 @@ func (s *Sender) skip(lost int64) error {
 	return nil
 }
 
-func (s *Sender) downmix(src []float32) (mono []float32, used int) {
-	ch := s.in.Channels
-	n := min(len(src)/ch, len(s.mono))
-	mono = s.mono[:n]
-	for i := range mono {
-		v := src[i*ch]
-		if ch == 2 {
-			v = (v + src[i*2+1]) / 2
+// convert gives some of src the channels that are sent, and keeps it in range.
+func (s *Sender) convert(src []float32) (x []float32, used int) {
+	from := s.in.Channels
+	n := min(len(src)/from, len(s.mixed)/s.ch)
+	x = s.mixed[:n*s.ch]
+	for i := range x {
+		var v float32
+		switch {
+		case from == s.ch:
+			v = src[i]
+		case from == 1:
+			v = src[i/2]
+		default:
+			v = (src[2*i] + src[2*i+1]) / 2
 		}
 		if v != v {
 			v = 0
 		}
-		mono[i] = min(max(v, -1), 1)
+		x[i] = min(max(v, -1), 1)
 	}
-	return mono, n * ch
+	return x, n * from
 }
 
 func (s *Sender) fill(src []float32) error {
 	for {
 		var w, c int
 		if s.rs != nil {
-			w, c = s.rs.Process(s.pcm[s.n:], src)
+			w, c = s.rs.Process(s.pcm[s.n*s.ch:], src)
 		} else {
-			w = copy(s.pcm[s.n:], src)
+			w = copy(s.pcm[s.n*s.ch:], src) / s.ch
 			c = w
 		}
 		for i := s.n; s.ramp > 0 && i < s.n+w; i++ {
-			s.pcm[i] *= 1 - float32(s.ramp)/edge
+			for j := range s.ch {
+				s.pcm[i*s.ch+j] *= 1 - float32(s.ramp)/edge
+			}
 			s.ramp--
 		}
 		s.n += w
-		src = src[c:]
+		src = src[c*s.ch:]
 		if s.n == frameSize {
 			if err := s.emit(); err != nil {
 				return err
@@ -239,7 +264,7 @@ func (s *Sender) fill(src []float32) error {
 }
 
 func (s *Sender) emit() error {
-	n, err := s.enc.encode(s.out[:], s.pcm[:])
+	n, err := s.enc.encode(s.out[:], s.pcm)
 	if err != nil {
 		return fmt.Errorf("voice: encode: %w", err)
 	}
@@ -258,6 +283,6 @@ func (s *Sender) Close() error {
 	if s.enc == nil || s.n == 0 {
 		return nil
 	}
-	clear(s.pcm[s.n:])
+	clear(s.pcm[s.n*s.ch:])
 	return s.emit()
 }
