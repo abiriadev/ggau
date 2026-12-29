@@ -24,9 +24,10 @@ type sink struct {
 	origin  time.Time // of frame 0
 	fail    error
 	closes  int
+	refuse  error // from Start
 }
 
-func (s *sink) Start(f ggau.Format) error { s.format = f; return nil }
+func (s *sink) Start(f ggau.Format) error { s.format = f; return s.refuse }
 func (s *sink) Close() error              { s.closes++; return nil }
 
 func (s *sink) WriteBlock(b ggau.Block) error {
@@ -311,6 +312,26 @@ func TestErrors(t *testing.T) {
 	if err := d.Close(); err != nil || s.closes != 1 {
 		t.Errorf("%v, closed %d times", err, s.closes)
 	}
+}
+
+// Nothing goes to a sink that has not started, or is not there.
+func TestNoSink(t *testing.T) {
+	f := ggau.Format{SampleRate: rate, Channels: 1}
+	x := ggau.Block{Samples: make([]float32, 4800)}
+	s := &sink{t: t, refuse: errors.New("no")}
+	d := New(s)
+	if err := d.Start(f); !errors.Is(err, s.refuse) {
+		t.Errorf("got %v", err)
+	}
+	if d.WriteBlock(x) == nil || len(s.samples) != 0 {
+		t.Errorf("%d samples went to a sink that did not start", len(s.samples))
+	}
+	check(t, d.Close())
+	d = New(nil)
+	if d.Start(f) == nil || d.WriteBlock(x) == nil {
+		t.Error("it works without a sink")
+	}
+	check(t, d.Close())
 }
 
 type discard struct{}

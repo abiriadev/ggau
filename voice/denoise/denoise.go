@@ -99,29 +99,36 @@ func (d *Denoiser) Start(f ggau.Format) error {
 	if !f.Valid() {
 		return fmt.Errorf("denoise: %d Hz with %d channels: %w", f.SampleRate, f.Channels, ggau.ErrUnsupported)
 	}
+	if d.next == nil {
+		return errors.New("denoise: no sink")
+	}
 	m, err := weights()
 	if err != nil {
 		return fmt.Errorf("denoise: %w", err)
 	}
+	var hop, delay int
 	channels := make([]channel, f.Channels)
 	for i := range channels {
 		net, err := rnnoise.New(rnnoise.Options{SampleRate: f.SampleRate, Model: m})
 		if err != nil {
 			return fmt.Errorf("denoise: %w: %w", ggau.ErrUnsupported, err)
 		}
-		d.hop, d.delay = net.FrameSize(), net.Delay()
+		hop, delay = net.FrameSize(), net.Delay()
 		channels[i] = channel{
 			net: net,
-			in:  make([]float32, d.hop),
-			out: make([]float32, d.hop),
-			dry: make([]float32, d.delay+d.hop),
+			in:  make([]float32, hop),
+			out: make([]float32, hop),
+			dry: make([]float32, delay+hop),
 
 			dither: 1,
 		}
 	}
-	d.format, d.channels = f, channels
-	d.out = make([]float32, d.hop*f.Channels)
-	return d.next.Start(f)
+	if err := d.next.Start(f); err != nil {
+		return err
+	}
+	d.format, d.channels, d.hop, d.delay = f, channels, hop, delay
+	d.out = make([]float32, hop*f.Channels)
+	return nil
 }
 
 // WriteBlock implements [ggau.Sink].
@@ -257,5 +264,8 @@ func (d *Denoiser) Close() error {
 		err = d.finish()
 	}
 	d.speech.Store(0)
+	if d.next == nil {
+		return err
+	}
 	return errors.Join(err, d.next.Close())
 }
