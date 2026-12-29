@@ -7,6 +7,11 @@
 //
 // It uses the neural network of RNNoise, whose weights add about 3.5 MB to the
 // program. Only speech gets through; music does not.
+//
+// A channel takes about 3 % of a server's core where the network runs on vector
+// instructions (AVX2, or the dot product of ARMv8.2), and several times that
+// elsewhere. In a browser it takes more than half of the only thread, which is
+// too much for a call.
 package denoise
 
 import (
