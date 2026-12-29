@@ -21,6 +21,9 @@ func (e *recorder) encode(dst []byte, pcm []float32) (int, error) {
 	return 1, nil
 }
 
+func (e *recorder) setBitrate(int) error { return nil }
+func (e *recorder) setLoss(int) error    { return nil }
+
 type sending struct {
 	*Sender
 	enc *recorder
@@ -220,6 +223,44 @@ func opusPackets(t testing.TB, x []float32, bitrate int) (ps []Packet) {
 		t.Fatal(err)
 	}
 	return ps
+}
+
+func TestSetBitrate(t *testing.T) {
+	var size int
+	s := NewSender(SenderConfig{}, func(p Packet) { size += len(p.Payload) })
+	if err := s.SetBitrate(5000); err == nil {
+		t.Error("5000 bits per second are accepted")
+	}
+	in := speech(4 * sampleRate)
+	kbps := func() float64 {
+		size = 0
+		if err := s.WriteBlock(ggau.Block{Samples: in, Frame: s.next}); err != nil {
+			t.Fatal(err)
+		}
+		return float64(size*8) / 4 / 1000
+	}
+	if err := s.Start(ggau.Format{SampleRate: sampleRate, Channels: 1}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []float64{32, 16, 64, 24} {
+		if want != 32 {
+			if err := s.SetBitrate(int(want * 1000)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := kbps(); math.Abs(got-want) > want/8 {
+			t.Errorf("%.1f kbit/s, want %v", got, want)
+		}
+	}
+	for _, loss := range []float64{0.1, 2, -1, math.NaN()} {
+		s.SetLoss(loss)
+		if got := kbps(); math.Abs(got-24) > 3 {
+			t.Errorf("%.1f kbit/s with a loss of %v", got, loss)
+		}
+	}
+	if s.enc.(opusEncoder).enc.LossRate() != 0 {
+		t.Error("the encoder still expects losses")
+	}
 }
 
 func rms(x []float32) float64 {

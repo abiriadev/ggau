@@ -18,6 +18,9 @@ const (
 type encoder interface {
 	// encode turns frameSize frames into one packet.
 	encode(dst []byte, pcm []float32) (int, error)
+	setBitrate(bps int) error
+	// setLoss tells how many of 100 packets are lost.
+	setLoss(percent int) error
 }
 
 type decoder interface {
@@ -45,6 +48,9 @@ func newOpusEncoder(bitrate, channels int) (encoder, error) {
 func (e opusEncoder) encode(dst []byte, pcm []float32) (int, error) {
 	return e.enc.EncodeFloat32(pcm, dst)
 }
+
+func (e opusEncoder) setBitrate(bps int) error  { return e.enc.SetBitrate(bps) }
+func (e opusEncoder) setLoss(percent int) error { return e.enc.SetLossRate(percent) }
 
 type opusDecoder struct {
 	dec opus.Decoder
