@@ -42,6 +42,9 @@ type SenderStats struct {
 type Sender struct {
 	send    func(Packet)
 	bitrate int
+	want    atomic.Int64 // the bitrate to change to
+	loss    atomic.Int64 // of 100 packets
+	lossy   int64        // what the encoder has of it
 	ch      int
 	enc     encoder
 	in      ggau.Format
@@ -68,6 +71,28 @@ type Sender struct {
 	statBytes   atomic.Int64
 	statFrames  atomic.Int64
 	statGaps    atomic.Int64
+}
+
+// SetBitrate changes the bitrate from the next packet on, for a network that
+// turns out slower or faster. It takes 6000 to 510000 bits per second, and may
+// be called from any goroutine.
+func (s *Sender) SetBitrate(bps int) error {
+	if bps < 6000 || bps > 510000 {
+		return fmt.Errorf("voice: a bitrate of %d", bps)
+	}
+	s.want.Store(int64(bps))
+	return nil
+}
+
+// SetLoss tells which share of the packets is lost on the way, from 0 to 1, as
+// the other side reports it. The audio is then encoded so that it suffers less
+// from that, but sounds a little worse without. It may be called from any
+// goroutine.
+func (s *Sender) SetLoss(share float64) {
+	if share != share {
+		share = 0
+	}
+	s.loss.Store(int64(min(max(share, 0), 1)*100 + 0.5))
 }
 
 // Stats returns the current statistics. It may be called from any goroutine.
@@ -263,7 +288,27 @@ func (s *Sender) fill(src []float32) error {
 	}
 }
 
+// tune hands what has been set to the encoder.
+func (s *Sender) tune() error {
+	if want := int(s.want.Load()); want != 0 && want != s.bitrate {
+		if err := s.enc.setBitrate(want); err != nil {
+			return fmt.Errorf("voice: %w", err)
+		}
+		s.bitrate = want
+	}
+	if loss := s.loss.Load(); loss != s.lossy {
+		if err := s.enc.setLoss(int(loss)); err != nil {
+			return fmt.Errorf("voice: %w", err)
+		}
+		s.lossy = loss
+	}
+	return nil
+}
+
 func (s *Sender) emit() error {
+	if err := s.tune(); err != nil {
+		return err
+	}
 	n, err := s.enc.encode(s.out[:], s.pcm)
 	if err != nil {
 		return fmt.Errorf("voice: encode: %w", err)
