@@ -45,8 +45,11 @@ func startServer(t *testing.T, modules ...string) *server {
 	t.Setenv("XDG_RUNTIME_DIR", dir)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
-	t.Setenv("PULSE_SERVER", "")
-	os.Unsetenv("PULSE_SERVER")
+	// These would lead to the servers of the session the tests run in.
+	for _, name := range []string{"PULSE_SERVER", "PULSE_RUNTIME_PATH", "PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
 	conf := filepath.Join(dir, "config/wireplumber/wireplumber.conf.d")
 	if err := os.MkdirAll(conf, 0o700); err != nil {
 		t.Fatal(err)
