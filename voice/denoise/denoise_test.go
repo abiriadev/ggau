@@ -389,6 +389,21 @@ func TestSpeechGoesStale(t *testing.T) {
 	})
 }
 
+// A frame without all its channels is left out.
+func TestPartOfFrame(t *testing.T) {
+	x := noise(2*rate/10, 0.1)
+	for _, n := range []int{1, 3, 961, 2*rate/10 - 1} {
+		s := &sink{t: t}
+		d := New(s)
+		check(t, d.Start(ggau.Format{SampleRate: rate, Channels: 2}))
+		check(t, d.WriteBlock(ggau.Block{Samples: x[:n]}))
+		check(t, d.Close())
+		if len(s.samples) != n/2*2 {
+			t.Errorf("%d samples of %d", len(s.samples), n)
+		}
+	}
+}
+
 // A gap that comes with no samples counts too.
 func TestEmptyGap(t *testing.T) {
 	s := &sink{t: t}
