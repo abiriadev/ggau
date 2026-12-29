@@ -87,7 +87,9 @@ func (d *Denoiser) Speech() float64 {
 	return float64(math.Float32frombits(d.speech.Load()))
 }
 
-// Start implements [ggau.Sink]. The sample rate must be at least 8 kHz.
+// Start implements [ggau.Sink]. The sample rate must be at least 8 kHz and
+// a multiple of 100 Hz, or close to one as 11025 Hz is; with others the error is
+// [ggau.ErrUnsupported].
 func (d *Denoiser) Start(f ggau.Format) error {
 	m, err := weights()
 	if err != nil {
@@ -98,7 +100,7 @@ func (d *Denoiser) Start(f ggau.Format) error {
 	for i := range d.channels {
 		net, err := rnnoise.New(rnnoise.Options{SampleRate: f.SampleRate, Model: m})
 		if err != nil {
-			return fmt.Errorf("denoise: %w", err)
+			return fmt.Errorf("denoise: %w: %w", ggau.ErrUnsupported, err)
 		}
 		d.hop, d.delay = net.FrameSize(), net.Delay()
 		d.channels[i] = channel{

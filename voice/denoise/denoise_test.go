@@ -288,8 +288,10 @@ func TestBadSamples(t *testing.T) {
 func TestErrors(t *testing.T) {
 	s := &sink{t: t}
 	d := New(s)
-	if d.Start(ggau.Format{SampleRate: 4000, Channels: 1}) == nil {
-		t.Error("4 kHz is taken")
+	for _, hz := range []int{4000, 8050} {
+		if err := d.Start(ggau.Format{SampleRate: hz, Channels: 1}); !errors.Is(err, ggau.ErrUnsupported) {
+			t.Errorf("%d Hz: %v", hz, err)
+		}
 	}
 	check(t, d.Close())
 	if s.closes != 1 {
