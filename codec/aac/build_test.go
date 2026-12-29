@@ -82,6 +82,7 @@ type film struct {
 	stco    []byte
 	stsc    []byte
 	elst    []byte
+	other   []byte // a track in front
 	mvex    bool
 	front   bool   // the index is before the audio
 	tag     string // iTunSMPB
@@ -140,7 +141,7 @@ func (f film) bytes() []byte {
 	if f.elst != nil {
 		trak = append(trak, box("edts", box("elst", f.elst)))
 	}
-	movie := [][]byte{box("mvhd", u32(0), u32(0), u32(0), u32(1000), u32(0)), box("trak", trak...)}
+	movie := [][]byte{box("mvhd", u32(0), u32(0), u32(0), u32(1000), u32(0)), f.other, box("trak", trak...)}
 	if f.mvex {
 		movie = append(movie, box("mvex", box("trex", make([]byte, 24))))
 	}

@@ -147,14 +147,14 @@ func readMP4(in *input) (*mp4, error) {
 			continue
 		}
 		stbl := find(x.body, "mdia", "minf", "stbl")
-		n, err := description(stbl)
-		if err != nil {
-			return nil, err
-		}
+		n, changes := description(stbl)
 		asc, kind := audioConfig(find(stbl, "stsd"), n)
 		if asc == nil {
 			other = kind
 			continue
+		}
+		if changes {
+			return nil, unsupported("a track that changes its format")
 		}
 		if f.config, err = aac.ParseConfig(asc); err != nil {
 			return nil, err
@@ -215,19 +215,19 @@ func readMovie(in *input, size int64) ([]byte, error) {
 	return nil, invalid("no index")
 }
 
-// description returns which of the sample descriptions is of the units,
-// counted from 1.
-func description(stbl []byte) (uint32, error) {
-	n := uint32(1)
+// description returns which of the sample descriptions is of the first units,
+// counted from 1, and whether others have another one.
+func description(stbl []byte) (n uint32, changes bool) {
+	n = 1
 	runs := table(find(stbl, "stsc"), 12)
 	for i := 0; i < len(runs); i += 12 {
 		x := max(1, binary.BigEndian.Uint32(runs[i+8:]))
 		if i > 0 && x != n {
-			return 0, unsupported("a track that changes its format")
+			return n, true
 		}
 		n = x
 	}
-	return n, nil
+	return n, false
 }
 
 // audioConfig returns the decoder's configuration from the nth sample
