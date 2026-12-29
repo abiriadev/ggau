@@ -61,7 +61,12 @@ type opusDecoder struct {
 	dec opus.Decoder
 	ch  int
 	pcm []int16
+	// music tells that the last packet was one of CELT, after which the decoder
+	// cannot use a copy. It would conceal without a word.
+	music bool
 }
+
+var errNoCopy = errors.New("no copy to be used")
 
 func newOpusDecoder(channels int) *opusDecoder {
 	d := &opusDecoder{dec: opus.NewDecoder(), ch: channels, pcm: make([]int16, frameSize*channels)}
@@ -75,6 +80,9 @@ func (d *opusDecoder) decode(dst []float32, p []byte) (int, error) {
 	n, err := d.dec.DecodeToFloat32(p, dst)
 	if err == nil && n <= 0 {
 		err = errors.New("empty packet")
+	}
+	if err == nil {
+		d.music = p[0]&0x80 != 0
 	}
 	if err == nil && !bound(dst[:n*d.ch]) {
 		d.reset() // or it might never recover
@@ -112,6 +120,9 @@ func (d *opusDecoder) conceal(dst []float32) error {
 func (d *opusDecoder) redundant(p []byte) bool { return opusRedundant(p) }
 
 func (d *opusDecoder) recover(dst []float32, p []byte) error {
+	if d.music {
+		return errNoCopy
+	}
 	pcm := d.pcm[:len(dst)]
 	if err := d.dec.DecodeFEC(p, pcm); err != nil {
 		return err
@@ -125,6 +136,7 @@ func (d *opusDecoder) recover(dst []float32, p []byte) error {
 func (d *opusDecoder) reset() {
 	// The arguments are constants the decoder supports.
 	_ = d.dec.Init(sampleRate, d.ch)
+	d.music = false
 }
 
 // opusRedundant reports whether a packet also has the audio before it, at a
