@@ -460,7 +460,9 @@ func (f *mp4) readTimes(movie, trak []byte) {
 	}
 	for x := range boxes(find(meta[4:], "ilst")) {
 		if name, data := find(x.body, "name"), find(x.body, "data"); x.kind == "----" && len(name) > 4 && string(name[4:]) == "iTunSMPB" && len(data) > 8 && len(data) <= maxGapless {
-			f.gapless = parseGapless(string(data[8:]))
+			if f.gapless = parseGapless(string(data[8:])); f.gapless != nil {
+				return
+			}
 		}
 	}
 }

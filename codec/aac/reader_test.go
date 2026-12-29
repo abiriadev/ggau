@@ -244,6 +244,21 @@ func TestTrim(t *testing.T) {
 	}
 }
 
+// The first tag that can be read counts.
+func TestTwoTrims(t *testing.T) {
+	item := func(text string) []byte {
+		return box("----", box("name", u32(0), []byte("iTunSMPB")), box("data", u32(1), u32(0), []byte(text)))
+	}
+	good, bad := item(" 0 840 E3 CEDD 0"), item(" 0 zz")
+	for _, items := range [][]byte{slices.Concat(good, bad), slices.Concat(bad, good)} {
+		f := stereoFilm(t)
+		f.other = box("udta", box("meta", u32(0), box("ilst", items)))
+		if n, _ := open(t, bytes.NewReader(f.bytes())).Frames(); n != 0xcedd {
+			t.Errorf("%d frames, want %d", n, 0xcedd)
+		}
+	}
+}
+
 // Where the end of the file is missing, iTunes' tag still tells the start.
 func TestTrimCut(t *testing.T) {
 	for name, f := range map[string]film{"AAC-LC": stereoFilm(t), "HE-AAC": heFilm(t)} {
