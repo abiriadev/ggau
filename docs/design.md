@@ -100,7 +100,7 @@ no-cgo 출력 드라이버를 가져온다. 기능은 플랫폼마다 다르다(
 | 통화 출력 링 버퍼 | 20ms에서 시작해 최대 100ms | 비면 늘리고, 안정되면 천천히 줄인다. |
 | 네트워크 지터 버퍼 | 도착 분포로 추정 | 7.3 |
 
-통화의 편도 지연은 Opus 프레임 20ms, 지터 버퍼, 출력 링 버퍼, 양쪽 장치 지연, 네트워크 지연의 합이다. 출력 링 버퍼가 100ms까지 늘면 대화가 불편해진다.
+통화의 편도 지연은 Opus 프레임 20ms, 지터 버퍼, 출력 링 버퍼, 양쪽 장치 지연, 네트워크 지연의 합이다. 잡음 제거를 거치면 20~30ms가 더해진다. 출력 링 버퍼가 100ms까지 늘면 대화가 불편해진다.
 
 ### 4.3 스레드 규칙
 
@@ -131,6 +131,7 @@ ggau/codec/vorbis      Ogg Vorbis 읽기 (jfreymuth/oggvorbis)
 ggau/codec/opus        Ogg Opus 읽기 (pion/opus)
 ggau/codec/aac         MP4와 ADTS의 AAC 읽기 (gen2brain/aac)
 ggau/voice             Opus 송수신, 지터 버퍼, 손실 은닉, 클럭 보정
+ggau/voice/denoise     녹음한 말소리의 잡음 제거 (VoiceBlender/rnnoise-go)
 ggau/peaks             파형용 다단계 min/max/RMS
 ggau/ggautest          가상 마이크와 스피커, 수동 시계
 ggau/internal/driver   엔진과 드라이버 사이의 계약
@@ -591,7 +592,7 @@ Windows 11 빌드 26300, Threadripper PRO 7965WX(48스레드), Go 1.27.1에서 �
 | 낮은 팬 소리와 118Hz | 9.4~9.8 | 13.7~14.1 | 15.2~16.7 |
 | 짧은 타격음, 초당 8번 | 12.6~13.5 | 14.6~15.8 | 15.3~17.1 |
 
-잡음이 없는 원음도 13.2~15.9dB만큼 달라지므로, 조용한 곳에서는 끄는 편이 원음에 가깝다. 목소리의 크기는 0.6dB 넘게 변하지 않았다. 1초를 처리하는 데 ARM 서버(Neoverse) 코어 하나에서 21ms가 걸렸고 할당은 없었다.
+잡음이 없는 원음도 13.2~15.9dB만큼 달라지므로, 조용한 곳에서는 끄는 편이 원음에 가깝다. 목소리의 크기는 0.6dB 넘게 변하지 않았다. 1초를 처리하는 데 ARM 서버(Neoverse) 코어 하나에서 30ms쯤 걸렸고 할당은 없었다. 무음이 이어지는 동안에는 신경망이 쉰다. 벡터 명령(AVX2, ARMv8.2의 내적)이 없는 CPU에서는 몇 배가 걸리고, js/wasm에서는 0.5초를 넘어 통화에 쓰기 어렵다.
 
 [win-aec]: https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iacousticechocancellationcontrol-setechocancellationrenderendpoint
 [win-fx]: https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nn-audioclient-iaudioeffectsmanager
