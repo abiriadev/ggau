@@ -116,14 +116,15 @@ func blocks(header []byte) int { return int(header[6]&3) + 1 }
 // frame returns the size of the frame at the start of what is to be read, or 0
 // if there is none.
 func (s *adts) frame(b []byte) (int, error) {
-	if !alike(b, b) || s.first != nil && !alike(b, s.first) {
+	if !alike(b, b) {
 		return 0, nil
 	}
 	h, err := aac.ParseADTS(b)
 	if err != nil {
 		return 0, nil
 	}
-	if s.first != nil && h.Blocks == blocks(s.first) {
+	other := s.first != nil && !alike(b, s.first)
+	if s.first != nil && !other && h.Blocks == blocks(s.first) {
 		b, err = s.in.br.Peek(h.FrameLength)
 		if err != nil && err != io.EOF {
 			return 0, err
@@ -141,6 +142,13 @@ func (s *adts) frame(b []byte) (int, error) {
 	}
 	if len(b) < h.FrameLength {
 		return 0, nil
+	}
+	if other {
+		// By itself it is junk.
+		if after := b[h.FrameLength:]; len(after) < adtsHeader || !alike(after, b) {
+			return 0, nil
+		}
+		return 0, unsupported("a stream that changes its format")
 	}
 	if after := b[h.FrameLength:]; len(after) == adtsHeader && !alike(after, b) && string(after[:3]) != "TAG" {
 		return 0, nil
