@@ -107,7 +107,7 @@ func NewReader(r io.Reader) (*Reader, error) {
 	}
 	d := &Reader{seekable: in.s != nil, end: -1}
 	var file *mp4
-	if len(head) == 8 && string(head[4:]) == "ftyp" {
+	if isMP4(head) {
 		if !d.seekable {
 			return nil, unsupported("an MP4 file from a reader that cannot seek")
 		}
