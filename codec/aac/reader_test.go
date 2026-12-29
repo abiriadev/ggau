@@ -975,13 +975,41 @@ func TestListed61(t *testing.T) {
 	}
 }
 
+// tag makes an ID3v2 tag with n bytes in it.
+func tag(n int) []byte {
+	size := []byte{byte(n >> 21 & 127), byte(n >> 14 & 127), byte(n >> 7 & 127), byte(n & 127)}
+	return slices.Concat([]byte("ID3\x04\x00\x00"), size, make([]byte, n))
+}
+
+// again gives the same data for ever, and counts it.
+type again struct {
+	data []byte
+	n    int
+}
+
+func (a *again) Read(p []byte) (int, error) {
+	n := copy(p, a.data[a.n%len(a.data):])
+	a.n += n
+	return n, nil
+}
+
+// A stream may have nothing but tags, and no end.
+func TestEndlessTags(t *testing.T) {
+	for size, most := range map[int]int{0: 1 << 20, 20 << 20: 100 << 20} {
+		a := &again{data: tag(size)}
+		if _, err := aac.NewReader(a); !errors.Is(err, aac.ErrInvalid) || a.n > most {
+			t.Errorf("tags of %d bytes: %v after %d bytes", size, err, a.n)
+		}
+	}
+	many := slices.Concat(repeat(tag(0), 1000), load(t, "stereo.aac"))
+	if _, err := aac.NewReader(bytes.NewReader(many)); !errors.Is(err, aac.ErrInvalid) {
+		t.Errorf("a file with many tags: %v", err)
+	}
+}
+
 // Several tags may be in front, which together are longer than other data may
 // be.
 func TestTags(t *testing.T) {
-	tag := func(n int) []byte {
-		size := []byte{byte(n >> 21 & 127), byte(n >> 14 & 127), byte(n >> 7 & 127), byte(n & 127)}
-		return slices.Concat([]byte("ID3\x04\x00\x00"), size, make([]byte, n))
-	}
 	audio := load(t, "stereo.aac")
 	want := readAll(t, open(t, bytes.NewReader(audio)), 4096)
 	data := slices.Concat(tag(100), tag(2<<20), tag(0), audio)
