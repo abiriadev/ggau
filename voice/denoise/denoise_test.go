@@ -169,6 +169,33 @@ func TestNoiseGoesSpeechStays(t *testing.T) {
 	}
 }
 
+// Each channel is cleaned by itself, at any rate.
+func TestFormats(t *testing.T) {
+	for _, hz := range []int{8000, 11025, 16000, 44100, rate} {
+		n := noise(3*hz, 0.02)
+		mono := &sink{t: t}
+		run(t, New(mono), ggau.Format{SampleRate: hz, Channels: 1}, n, 480)
+		if len(mono.samples) != len(n) {
+			t.Errorf("%d Hz: %d frames of %d", hz, len(mono.samples), len(n))
+		}
+		if got := 20 * math.Log10(rms(mono.samples[hz:])/rms(n)); got > -20 {
+			t.Errorf("%d Hz: noise is changed by %.1f dB", hz, got)
+		}
+		// The noise on the left, and nothing on the right.
+		x := make([]float32, 2*len(n))
+		for i, v := range n {
+			x[2*i] = v
+		}
+		stereo := &sink{t: t}
+		run(t, New(stereo), ggau.Format{SampleRate: hz, Channels: 2}, x, 480)
+		for i, v := range mono.samples {
+			if l, r := stereo.samples[2*i], stereo.samples[2*i+1]; l != v || math.Abs(float64(r)) > 0.001 {
+				t.Fatalf("%d Hz: frame %d is %v and %v, want %v and silence", hz, i, l, r, v)
+			}
+		}
+	}
+}
+
 // distance is how far x's difference from the voice is below it, in dB.
 func distance(x, voice []float32) float64 {
 	diff := make([]float32, len(x))
