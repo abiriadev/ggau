@@ -31,6 +31,9 @@ time.Sleep(5 * time.Second)
 stats, err := rec.Stop()
 ```
 
+`RecordConfig{Source: ggau.Playback}` records what a speaker plays instead of a
+microphone, on Windows and on Linux with PulseAudio or PipeWire.
+
 `ggau.Tee` records to several sinks at once, such as a file and a waveform.
 `rec.Done()` and `rec.Err()` tell when and why a recording ended by itself.
 
