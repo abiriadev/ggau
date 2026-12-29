@@ -264,9 +264,11 @@ func (d *Denoiser) finish() error {
 			return err
 		}
 	}
-	for _, ch := range d.channels {
+	for c := range d.channels {
+		ch := &d.channels[c]
 		ch.net.Reset()
 		clear(ch.dry)
+		ch.silent = 0
 	}
 	d.began, d.filled = false, 0
 	d.speech.Store(0)
