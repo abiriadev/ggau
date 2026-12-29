@@ -8,6 +8,7 @@
 #   pulseaudio:  pulseaudio pulseaudio-utils
 #   pipewire:    pipewire pipewire-pulse wireplumber libspa-0.2-modules pulseaudio-utils dbus
 #   alsa:        libasound2 (libasound2t64 on Ubuntu 24.04) libasound2-plugins, and pulseaudio
+# Nix: nix develop .#servers
 set -eu
 cd "$(dirname "$0")/.."
 
