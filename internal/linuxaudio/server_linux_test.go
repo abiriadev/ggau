@@ -62,17 +62,11 @@ func (s *server) start() {
 			"--disable-shm=yes", "-L", "module-native-protocol-unix")
 	} else {
 		s.spawn("pipewire")
+		s.listens("pipewire-0") // the other two quit if they cannot connect
 		s.spawn("wireplumber")
 		s.spawn("pipewire-pulse")
 	}
-	sock := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "pulse/native")
-	s.eventually("the server to listen", func() bool {
-		c, err := net.Dial("unix", sock)
-		if err == nil {
-			c.Close()
-		}
-		return err == nil
-	})
+	s.listens("pulse/native")
 	s.load("module-null-sink sink_name=out" + nullArgs)
 	s.load("module-null-sink sink_name=other" + nullArgs)
 	s.load("module-null-sink sink_name=mic" + nullArgs)
@@ -95,6 +89,19 @@ func (s *server) start() {
 		s.try("set-default-source", "vmic")
 		info, _ := s.try("info")
 		return strings.Contains(info, "Default Sink: out\n") && strings.Contains(info, "Default Source: vmic\n")
+	})
+}
+
+// listens waits for a server to accept connections on a socket.
+func (s *server) listens(socket string) {
+	s.t.Helper()
+	socket = filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), socket)
+	s.eventually("a server at "+socket, func() bool {
+		c, err := net.Dial("unix", socket)
+		if err == nil {
+			c.Close()
+		}
+		return err == nil
 	})
 }
 
