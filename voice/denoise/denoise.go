@@ -125,7 +125,7 @@ func (d *Denoiser) WriteBlock(b ggau.Block) error {
 				if !(v >= -math.MaxFloat32 && v <= math.MaxFloat32) {
 					v = 0 // the network would never forget it
 				}
-				in[i] = max(-1, min(v, 1)) * fullScale
+				in[i] = v
 			}
 		}
 		x = x[n*d.format.Channels:]
@@ -150,6 +150,9 @@ func (d *Denoiser) process() error {
 		ch := &d.channels[c]
 		copy(ch.dry, ch.dry[d.hop:])
 		copy(ch.dry[d.delay:], ch.in)
+		for i, v := range ch.in {
+			ch.in[i] = max(-1, min(v, 1)) * fullScale
+		}
 		p, err := ch.net.Process(ch.out, ch.in)
 		if err != nil {
 			d.failed = true
@@ -157,8 +160,8 @@ func (d *Denoiser) process() error {
 		}
 		speech = max(speech, p)
 		for i, clean := range ch.out {
-			dry := ch.dry[i]
-			d.out[i*len(d.channels)+c] = (dry + (clean-dry)*(d.mix+step*float32(i+1))) / fullScale
+			mix := d.mix + step*float32(i+1)
+			d.out[i*len(d.channels)+c] = ch.dry[i]*(1-mix) + clean/fullScale*mix
 		}
 	}
 	d.mix, d.filled = target, 0

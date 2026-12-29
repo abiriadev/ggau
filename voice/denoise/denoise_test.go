@@ -323,3 +323,18 @@ func BenchmarkSecond(b *testing.B) {
 		at += rate
 	}
 }
+
+// Sound beyond full scale is only limited for the network.
+func TestOffKeepsLoud(t *testing.T) {
+	x := noise(rate/10, 1)
+	s := &sink{t: t}
+	d := New(s)
+	d.SetEnabled(false)
+	d.mix = 0
+	run(t, d, ggau.Format{SampleRate: rate, Channels: 1}, x, 480)
+	for i := range x {
+		if s.samples[i] != x[i] {
+			t.Fatalf("sample %d is %v, want %v", i, s.samples[i], x[i])
+		}
+	}
+}
