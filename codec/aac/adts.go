@@ -12,6 +12,7 @@ import (
 
 const (
 	adtsHeader = 7
+	id3v1      = 128 // the size of the tag
 	// maxJunk is how much other data is passed over to find the first frame,
 	// besides a tag, and those of a stream that are read to learn the format.
 	maxJunk = 1 << 20
@@ -181,7 +182,7 @@ func (s *adts) frame(b []byte) (int, error) {
 		}
 		return 0, unsupported("a stream that changes its format")
 	}
-	if after := b[h.FrameLength:]; len(after) == adtsHeader && !follows(after, b) && string(after[:3]) != "TAG" {
+	if after := b[h.FrameLength:]; len(after) == adtsHeader && !follows(after, b) && string(after[:3]) != "TAG" && string(after) != "APETAGE" {
 		return 0, nil
 	}
 	if s.first == nil {
@@ -225,10 +226,19 @@ func (s *adts) next(ctx context.Context) ([]byte, int, error) {
 			}
 			return b, blocks(b), nil
 		}
-		// Go on where a header may be.
+		// An ID3v1 tag is the last of a file. Its text is not to be searched.
+		if string(b[:3]) == "TAG" {
+			if rest, err := s.in.br.Peek(id3v1 + 1); err == io.EOF && len(rest) == id3v1 {
+				return nil, 0, io.EOF
+			}
+		}
+		// Go on where a header or that tag may be.
 		b, _ = s.in.br.Peek(s.in.br.Buffered())
 		n := len(b)
 		if at := bytes.IndexByte(b[1:], 0xff); at >= 0 {
+			n = at + 1
+		}
+		if at := bytes.Index(b[1:n], []byte("TAG")); at >= 0 {
 			n = at + 1
 		}
 		if err := s.in.skip(n); err != nil {

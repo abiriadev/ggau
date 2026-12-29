@@ -1026,6 +1026,26 @@ func TestTags(t *testing.T) {
 	}
 }
 
+// Tags at the end are no audio, and the frame before them counts.
+func TestTagsAtEnd(t *testing.T) {
+	audio := load(t, "stereo.aac")
+	all := frames(audio)
+	u := units(audio)
+	last := adtsFrame(4, 2, u[0], u[1]) // has more units than the others
+	text := make([]byte, 125)
+	copy(text[10:], adtsFrame(4, 2, make([]byte, 20)))
+	id3 := append([]byte("TAG"), text...)
+	ape := append([]byte("APETAGEX"), make([]byte, 24)...)
+	for name, end := range map[string][]byte{"ID3v1": id3, "APE": ape, "both": slices.Concat(ape, id3)} {
+		data := slices.Concat(audio, last, end)
+		for _, r := range []io.Reader{bytes.NewReader(data), stream(data)} {
+			if n := len(readAll(t, open(t, r), 4096)) / 2; n != 1024*(len(all)+2) {
+				t.Errorf("%s: %d frames, want %d", name, n, 1024*(len(all)+2))
+			}
+		}
+	}
+}
+
 // A stream that goes on in another form is not played in part.
 func TestChangedHeader(t *testing.T) {
 	a := load(t, "stereo.aac")
