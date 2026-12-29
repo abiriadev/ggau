@@ -55,6 +55,8 @@ const (
 
 	tooShort = 3 * ms // missing delay to add even in speech, less than margin
 
+	noCopies = 500 // packets without a copy, after which none is expected
+
 	tooLong = 200 * ms // excess delay to skip rather than play faster
 	jumped  = sampleRate
 )
@@ -109,6 +111,7 @@ type Receiver struct {
 	drift  drift
 	lossy  float64 // recent share of lost packets
 	wait   float64 // how long to wait for a copy of a lost packet
+	plain  int     // packets since the last one with a copy
 	pull   float64 // drift given to the resampler
 
 	seen    int64 // out at the last packet for which it had moved
@@ -203,7 +206,7 @@ func (r *Receiver) Reset() {
 	r.clock.reset()
 	r.jitter = newHistogram(firstDelay)
 	r.drift = drift{}
-	r.lossy, r.wait = 0, 0
+	r.lossy, r.wait, r.plain = 0, 0, 0
 	r.pull = 0
 	r.rs.ResetDrift()
 	r.rs.Reset()
@@ -297,6 +300,7 @@ func (r *Receiver) begin(seq, ts int64, at float64) {
 	r.head, r.first, r.last, r.lastTS = seq, seq, seq-1, ts
 	r.switching = r.live
 	r.live, r.fresh = true, true
+	r.lossy, r.wait, r.plain = 0, 0, 0
 	r.anchor(ts, at)
 }
 
@@ -458,9 +462,13 @@ func (r *Receiver) count(lost bool, s *slot) {
 	if lost {
 		x = 1
 	}
-	r.lossy += (x - r.lossy) / 128
+	r.lossy += (x - r.lossy) / 512
+	r.plain++
+	if s != nil && s.copied {
+		r.plain = 0
+	}
 	switch {
-	case r.lossy < 0.002:
+	case r.lossy < 0.005, r.plain > noCopies:
 		r.wait = 0
 	case r.lossy > 0.01 && s != nil && s.copied:
 		r.wait = float64(s.dur)
@@ -641,6 +649,7 @@ func (r *Receiver) play(s *slot, extra float64) []float32 {
 			break // it fails again when its turn comes
 		}
 		r.head, t.state = t.seq+1, played
+		r.count(false, t)
 		r.cursor += int64(m)
 		n += m
 	}
