@@ -6,6 +6,7 @@ package aac
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -173,6 +174,9 @@ func (d *Reader) probe(ctx context.Context) error {
 		}
 		return invalid("no audio")
 	}
+	if !config.SBR {
+		config = withoutSBR(config)
+	}
 	// A decoder that knows from the start gives the same for each unit.
 	if d.dec, err = aac.NewDecoder(config); err != nil {
 		return err
@@ -197,6 +201,30 @@ func (d *Reader) probe(ctx context.Context) error {
 	d.out = make([]float32, maxPack*d.size*int64(d.format.Channels))
 	_, err = d.units.seek(ctx, 0)
 	return err
+}
+
+// withoutSBR returns c for a decoder that leaves out the upper half of the
+// spectrum, which HE-AAC adds, if units with it come later. It would give twice
+// as much audio for them. c stays if it is of a form that this cannot say.
+func withoutSBR(c aac.Config) aac.Config {
+	if c.ObjectType > 4 || c.ChannelConfig == 0 {
+		return c
+	}
+	v := uint64(c.ObjectType)<<4 | 15 // the rate follows
+	v = v<<24 | uint64(c.SampleRate)
+	v = v<<4 | uint64(c.ChannelConfig)
+	v <<= 3
+	if c.FrameLength == 960 {
+		v |= 4
+	}
+	v = v<<11 | 0x2b7 // an extension follows
+	v = v<<5 | 5      // SBR
+	v <<= 1 + 7       // not there, and then the end of the byte
+	out, err := aac.ParseConfig(binary.BigEndian.AppendUint64(nil, v))
+	if err != nil || out.SampleRate != c.SampleRate || out.Channels != c.Channels {
+		return c
+	}
+	return out
 }
 
 // Format implements ggau.Source.

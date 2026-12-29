@@ -828,3 +828,34 @@ func BenchmarkReader(b *testing.B) {
 		})
 	}
 }
+
+// HE-AAC that starts after the format was learnt is played without its upper
+// half, not left out.
+func TestLateHE(t *testing.T) {
+	var w bitWriter // a silent unit of a pair
+	w.put(1, 3)
+	w.put(0, 4+1)
+	for range 2 {
+		w.put(100, 8)
+		w.put(0, 4+7+3)
+	}
+	w.put(7, 3)
+	he := load(t, "he.aac")
+	lc := bytes.Repeat(adtsFrame(7, 2, w.b), 30)
+	r := open(t, bytes.NewReader(slices.Concat(lc, he, he)))
+	x := readAll(t, r, 1000)
+	want := int64(30+2*len(frames(he))) * 1024
+	if n, _ := r.Frames(); n != want || r.Format().SampleRate != 22050 {
+		t.Fatalf("%d frames at %d Hz, want %d", n, r.Format().SampleRate, want)
+	}
+	level := func(x []float32) (sum float64) {
+		for _, v := range x {
+			sum += float64(v) * float64(v)
+		}
+		return math.Sqrt(sum / float64(len(x)))
+	}
+	whole := level(readAll(t, open(t, bytes.NewReader(repeat(he, 2))), 1000))
+	if got := level(x[2*30*1024:]); math.Abs(got-whole) > 0.1*whole {
+		t.Errorf("a level of %v, want %v", got, whole)
+	}
+}
