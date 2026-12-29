@@ -313,7 +313,7 @@ func (discard) WriteBlock(ggau.Block) error { return nil }
 func (discard) Close() error                { return nil }
 
 func BenchmarkSecond(b *testing.B) {
-	x := vowels(rate)
+	x := noise(rate, 0.05) // on silence the network rests
 	d := New(discard{})
 	check(b, d.Start(ggau.Format{SampleRate: rate, Channels: 1}))
 	b.ReportAllocs()
@@ -335,6 +335,26 @@ func TestOffKeepsLoud(t *testing.T) {
 	for i := range x {
 		if s.samples[i] != x[i] {
 			t.Fatalf("sample %d is %v, want %v", i, s.samples[i], x[i])
+		}
+	}
+}
+
+// Where the sound ends or goes digitally silent, the noise must not come
+// through again.
+func TestQuietEnds(t *testing.T) {
+	f := ggau.Format{SampleRate: rate, Channels: 1}
+	for _, level := range []float64{0.0003, 0.001, 0.005} {
+		for extra := 0; extra < 480; extra += 80 {
+			for _, silence := range []int{0, rate / 10} {
+				s := &sink{t: t}
+				x := noise(rate/2+extra, level)
+				run(t, New(s), f, append(x, make([]float32, silence)...), 480)
+				for at := rate / 4; at+240 <= len(s.samples); at += 240 {
+					if got := rms(s.samples[at:][:240]); got > level/5 {
+						t.Fatalf("noise of %v and %d frames, %d of silence: %v at %d", level, len(x), silence, got, at)
+					}
+				}
+			}
 		}
 	}
 }
