@@ -224,7 +224,8 @@ func (b *backend) OpenInput(ctx context.Context, cfg driver.InputConfig) (driver
 	}
 	return b.open(ctx, streamConfig{
 		in: &inConfig{
-			device: cfg.DeviceID, channels: cfg.Channels, period: inputPeriod, capture: cfg.Capture,
+			device: cfg.DeviceID, loopback: cfg.Loopback,
+			channels: cfg.Channels, period: inputPeriod, capture: cfg.Capture,
 		},
 		lost: cfg.OnLost, echo: driver.EchoOff,
 	})
@@ -261,6 +262,7 @@ type outConfig struct {
 
 type inConfig struct {
 	device   string
+	loopback bool // device is a sink, whose monitor is recorded
 	channels int
 	period   time.Duration
 	capture  driver.CaptureFunc

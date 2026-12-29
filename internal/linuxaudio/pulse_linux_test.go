@@ -769,3 +769,64 @@ func TestServerRecordSuspended(t *testing.T) {
 	rec.checkSpan(t)
 	notLost(t, lost)
 }
+
+// openLoop records what a sink plays.
+func openLoop(t *testing.T, b driver.Backend, id string, ch int) (driver.Stream, *tape, chan error) {
+	t.Helper()
+	r := &tape{ch: ch}
+	lost, lostCh := lostChan(t)
+	s, err := b.OpenInput(context.Background(), driver.InputConfig{
+		DeviceID: id, Loopback: true, Channels: ch, Capture: r.capture, OnLost: lost,
+	})
+	check(t, err)
+	t.Cleanup(func() { s.Close() })
+	check(t, s.Start())
+	return s, r, lostCh
+}
+
+func TestServerLoopback(t *testing.T) {
+	s := startServer(t)
+	b := testBackend(t)
+	loud := func(r *tape) func() bool {
+		return func() bool {
+			r.clear()
+			time.Sleep(200 * time.Millisecond)
+			return r.analyze().rms > 0.3
+		}
+	}
+	for _, id := range []string{"", "out"} {
+		for ch := 1; ch <= 2; ch++ {
+			in, rec, lost := openLoop(t, b, id, ch)
+			out, _, _ := openOut(t, b, "out", 2, 100*time.Millisecond)
+			eventually(t, "the sound of the sink", loud(rec))
+			notLost(t, lost)
+			check(t, out.Close())
+			check(t, in.Close())
+		}
+	}
+	if _, err := b.OpenInput(context.Background(), driver.InputConfig{
+		DeviceID: "none", Loopback: true, Channels: 1, Capture: (&tape{ch: 1}).capture, OnLost: func(error) {},
+	}); !errors.Is(err, driver.ErrNoDevice) {
+		t.Errorf("a sink that does not exist: %v", err)
+	}
+
+	// Another default sink ends the one that follows it, and no other.
+	usb := s.load("module-null-sink sink_name=usb" + nullArgs)
+	s.eventually("usb", func() bool { l, _ := s.try("list", "short", "sinks"); return strings.Contains(l, "\tusb\t") })
+	_, _, follows := openLoop(t, b, "", 1)
+	_, stays, lost := openLoop(t, b, "out", 1)
+	s.pactl("set-default-sink", "usb")
+	waitLost(t, follows, driver.ErrDeviceChanged)
+	_, rec, _ := openLoop(t, b, "", 1)
+	openOut(t, b, "usb", 2, 100*time.Millisecond)
+	eventually(t, "the sound of the new default", loud(rec))
+	notLost(t, lost)
+	if stays.analyze().rms > 0.01 {
+		t.Error("the sound of another sink was recorded")
+	}
+
+	// Without its sink it ends, and does not go on with a microphone.
+	_, _, gone := openLoop(t, b, "usb", 1)
+	s.pactl("unload-module", usb)
+	waitLost(t, gone, driver.ErrNoDevice)
+}
